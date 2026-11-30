@@ -173,13 +173,6 @@ provider 整体超时后回收并在下一请求重建。二进制缺执行位�
 | player 音频输出 | rodio + 动态链 libasound,gnu 目标 | SteamOS 保证音频栈存在;避开 ALSA 静态 dlopen 死路 |
 | 桌面媒体集成(MPRIS) | player 托管 MPRIS2(mpris-server/zbus 纯 Rust);控制上送 bridge、展示读本地态 | bridge 只能 stdlib 写不了 D-Bus;player 是 Rust+常驻+持播放态;维持 ldd 只 libasound |
 | 分发 | Decky `remote_binary` 数组 | 原生机制,自带 sha256 校验(`browser.py`) |
-| UI 分面 | QAM(共享同一面板,含选源 / 登录 / 账号)+ 大屏路由页(按 provider 挂载各自 app) | 控制与内容浏览解耦 |
-| 大屏入口 | 插件加载时注册全部路由;未选音源时页面显示选择提示,左侧菜单入口不注入 | 路由注册简单且卸载时统一移除;可见入口由音源选择决定 |
-| 大屏 UI 范式 | 顶层横向 Tabs + 全宽内容区 + Tab 状态徽章;不用常驻左侧栏/底部固定 MiniPlayer | 对齐 SteamOS 官方库范式;避免软键盘压缩视口时底栏被顶起 |
-| 手柄导航 | 一切可交互元素包 `Focusable`,禁 hover/纯点击;`L1/R1` 切页,`Start` 盲操,`Y` 队列浮层 | Steam Deck 无鼠标,硬约束 |
-| **UI 崩溃隔离(首要)** | 前端零重计算 + 全异步 try/catch + IPC 超时 + 自套 ErrorBoundary + 防御式渲染 | 侵入式插件与 Steam 同 JS 上下文;绝不拖垮宿主 |
-| 封面图取图 | 直连 CDN 提供的封面 URL(方案 A),不经 bridge | 静态资源非业务数据,图裂不威胁隔离;见 [UI 规则](ui-rules.md) |
-| **状态归属 + 持久化** | bridge 是唯一真相源(provider 选择/音量/队列/cookie),存 `SETTINGS_DIR`;UI 经 `callable` 读写、provider 不持久化账号 / 队列；provider 切换时清空队列 | 唯一常驻不被替换;队列/账号不能放会卸载的 UI 或会退出的 provider;QQ/NCM Song ID 体系不兼容 |
-| 持久化格式 | 单文件 `settings.json`(stdlib `json`)+ 原子写 + version 字段 + cookie 0600 | 冻结解释器只能 stdlib;json 全项目通用;sqlite 对小配置过重 |
-| 登录 | 统一扫码(QR);凭证由 bridge 存,选中音源 / 重连时注入 provider | 手柄无文本输入友好 |
-| 不可用歌曲 | 直接报告用户,不支持代理 / real_ip | 海外/受限网络可用性非本项目目标 |
+| 状态归属 + 持久化 | bridge 是唯一真相源,单文件 `settings.json`(见上文) | 唯一常驻不被替换;队列/账号不能放会卸载的 UI 或会退出的 provider |
+
+UI 分面、手柄导航、崩溃隔离与封面取图见 [UI 规则](ui-rules.md);登录与不可用歌曲见[技术选型](tech-stack.md)。
