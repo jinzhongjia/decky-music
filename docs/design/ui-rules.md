@@ -30,15 +30,9 @@ UI 分两个面，**职责严格分离**：右侧 QAM 面板做全局控制，�
 
 ### 封面图
 
-封面是二进制大块(每张几十 KB),**绝不走 bridge 的 NDJSON/callable 控制面**——一屏 50 张 base64 塞进 RPC 是灾难。取图三选一:
+封面是二进制大块，**不走 bridge 的 NDJSON/callable 控制面**。provider 只回封面 URL，UI 用 `<img>` 直连 CDN，由浏览器原生缓存；队列浮层用 `onError` 显示占位，其余封面暂无显式错误占位。
 
-| 方案 | 怎么回事 | 取舍 |
-|---|---|---|
-| **A 直连 CDN(选它)** | provider 只回封面 **URL**;UI `<img src={封面URL}>` 由浏览器原生 GET + 缓存;队列浮层用 `onError` 显示占位,其余封面暂无显式错误占位 | 最简、图裂不崩溃;代价:静态图绕过 bridge |
-| B decky `/fetch` 代理 | 走 Decky 自带 `/fetch` | 不直连但要处理 auth token |
-| C 后端下载缓存 | provider/bridge 下到 `DECKY_PLUGIN_RUNTIME_DIR`,UI 读本地 | 最合红线但最重;Steam CEF 加载 `file://` 权限待验证 |
-
-> **红线精确化**:"UI 所有消息经 bridge"的**本意是音乐控制/数据/音频不泄漏、可隔离**。封面是**静态展示资源**,非业务数据;`<img>` 拉图失败只图裂(队列浮层显示占位),**不威胁崩溃隔离**。故封面等静态图片**允许浏览器直取 CDN 封面**(方案 A),音乐控制/数据/音频仍必经 bridge。
+“UI 所有消息经 bridge”的本意是音乐控制、数据与音频可隔离。封面是静态展示资源，拉图失败只图裂，不威胁崩溃隔离，因此允许直取 CDN。经 Decky `/fetch` 代理或后端下载缓存都更重，不采用。
 
 ## UI 崩溃隔离（首要约束）
 
@@ -64,21 +58,6 @@ UI 分两个面，**职责严格分离**：右侧 QAM 面板做全局控制，�
 **纵深防御:自套 ErrorBoundary。** 除 Decky 外层边界,我们在自己两个 UI 面(QAM、大屏页)顶层**各再套一层 `ErrorBoundary`**,子树出错时显示我们自己的降级 UI(“暂时不可用/重试”),连 Decky 兜底都尽量不触发。
 
 **验收(每个 UI 改动的硬门槛):** 注入错误、杀死后端进程、灌畸形数据、断网——**Steam UI 始终不崩不冻**,最坏只是我们的面板显示错误态并可恢复。这是比功能更优先的验收项。
-
-## 手柄实现约定
-
-- **一切可交互元素包 `Focusable`**(实证遍布 `@decky/ui`):`onActivate` / `onOKButton`(A)/ `onCancelButton`(B,返回上一层或退出页)/ `onSecondaryButton`(X/Y)。
-- **焦点走位**:方向键遍历焦点树;网格/横向布局用 `NavEntryPositionPreferences.MAINTAIN_X`(实证 `PluginCard.tsx:152`)保持列对齐,避免焦点乱跳。
-- **搜索输入**:`TextField` 聚焦即唤起 Steam 手柄软键盘(实证 `Store.tsx` 搜索框),不依赖物理键盘。
-- **上下文操作**:长列表项用 `showContextMenu` + `Menu`/`MenuItem`(实证 `plugin_list/index.tsx:63`),而非 hover 菜单。
-- **禁止项**:无纯 hover 交互、无纯鼠标点击、无不可聚焦的可点区域;焦点环必须可见。
-- 验收:**纯手柄从 QAM 选 provider → 进大屏 → 搜索 → 选歌 → 播放 → 控制,全程不接鼠标键盘可完成**。
-
-## 目标
-
-- 纯手柄可用：无鼠标、无触屏也能完成找歌、播放、控制、退出。
-- 像 Steam 游戏模式页面：遵循官方库 / 商店的 10-foot UI 范式，不照搬手机 App。
-- 不拖垮宿主：Steam UI 与插件前端在同一 Chromium 上下文，插件错误只能降级插件自身。
 
 ## 顶栏与布局
 
@@ -140,10 +119,10 @@ UI 分两个面，**职责严格分离**：右侧 QAM 面板做全局控制，�
 
 硬规则：
 
-- 所有可交互元素必须能被 `Focusable` 选中。
-- 禁止 hover-only、touch-only、不可见点击热区。
+- 所有可交互元素包 `Focusable`：`onOKButton`(A)/ `onCancelButton`(B)/ `onSecondaryButton`(X/Y)；焦点环必须可见。
+- 禁止 hover-only、touch-only、不可见点击热区；长列表项的上下文操作用 `showContextMenu` + `Menu`/`MenuItem`。
 - 网格和多列布局使用 `MAINTAIN_X`，避免上下移动时列错位。
-- 搜索框聚焦后按 `A` 必须唤起 Steam 软键盘。
+- 搜索框用 `TextField`，聚焦后按 `A` 唤起 Steam 软键盘，不依赖物理键盘。
 - 长列表滚近底部自动翻页并窗口化渲染；不能一次性把大量节点塞进 DOM。
 - 滑块聚焦后十字键左右微调（`onGamepadDirection` 消费 LEFT/RIGHT，UP/DOWN 放行离开）；进度条停手后才提交 seek，语义见[性能](performance.md)。
 - 模态浮层关闭后恢复触发前焦点；原节点卸载时回退到当前页面第一个主要交互元素。
@@ -170,19 +149,9 @@ UI 分两个面，**职责严格分离**：右侧 QAM 面板做全局控制，�
 - 左侧 `STEAM` 菜单、白圈图标、排列和位置由系统控制，插件不得自绘仿冒。
 - 不可用动作必须隐藏或置灰。`X` / `Y` 在特殊模式下被覆盖时，提示文案必须同步改成真实语义。
 
-## 宿主安全
-
-这些是上文「UI 崩溃隔离」在页面层的落点：
-
-- 所有 RPC、事件处理、计时器回调都要捕获错误，不把异常抛到全局。
-- 后端死亡、断网、畸形数据只能渲染错误态，不能冻结 Steam UI。
-- 图片用 CDN 封面 URL；队列浮层失败显示占位图，其余封面破图不影响宿主。
-- 不 monkey-patch Steam 全局对象，不写全局命名空间。
-- 组件卸载时清理监听器、计时器、路由和模态浮层。
-
 ## 验收
 
-每个 provider 页面都必须能用实体按键完成：
+每个 provider 页面都必须纯手柄、不接鼠标键盘完成：
 
 1. 进入 `/music`。
 2. 切换顶层页面和二级 Tab。
