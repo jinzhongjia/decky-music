@@ -1,6 +1,10 @@
 {
   "name": "decky-music",
   "version": "1.1.7",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jinzhongjia/decky-music.git"
+  },
   "description": "SteamOS 游戏模式音乐插件(QQ音乐 + 网易云)",
   "type": "module",
   "packageManager": "pnpm@11.3.0",
