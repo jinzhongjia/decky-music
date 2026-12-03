@@ -28,21 +28,14 @@ struct Entry {
 
 pub(super) struct Window {
     entries: Arc<[Entry]>,
+    advance: usize,
     end: bool,
     bytes: usize,
 }
 
 impl Window {
-    fn from_body(body: &Value, uid: &str) -> Result<Self, ()> {
+    fn from_body(body: &Value, uid: &str, raw_offset: usize) -> Result<Self, ()> {
         let raw = body["playlist"].as_array().ok_or(())?;
-        // 只数普通歌单:歌单满一窗口的账号第一页是 WINDOW + 1 条,不是上游无视 limit 的异常页
-        let regular = raw
-            .iter()
-            .filter(|p| p["specialType"] != LIKED_SPECIAL_TYPE)
-            .count();
-        if regular > WINDOW {
-            return Err(());
-        }
         let entries: Arc<[Entry]> = raw
             .iter()
             .map(|p| Entry {
@@ -50,11 +43,24 @@ impl Window {
                 brief: playlist_brief(p),
             })
             .collect();
+        // 仅在首窗口扣除用户自己的「我喜欢的音乐」(不占分页偏移);收藏他人的 specialType=5 仍占偏移
+        let extra_liked = if raw_offset == 0 {
+            raw.iter()
+                .zip(entries.iter())
+                .filter(|(p, e)| e.created && p["specialType"] == LIKED_SPECIAL_TYPE)
+                .count()
+        } else {
+            0
+        };
+        let advance = raw.len().saturating_sub(extra_liked);
         let bytes = entries.iter().map(|p| p.brief.to_string().len()).sum();
+        let end =
+            advance == 0 || body["more"] == false || (body["more"] != true && raw.len() < WINDOW);
         Ok(Self {
             entries,
+            advance,
             bytes,
-            end: raw.len() < WINDOW || body["more"] == false,
+            end,
         })
     }
 }
@@ -146,7 +152,10 @@ impl PlaylistCache {
             if page.end {
                 return Ok(result);
             }
-            raw_offset += WINDOW;
+            let Some(next_offset) = raw_offset.checked_add(page.advance) else {
+                return Ok(result);
+            };
+            raw_offset = next_offset;
         }
     }
 }
@@ -184,7 +193,7 @@ async fn classified_page(
             let uid = &uid;
             async move {
                 let response = call(state.client.user_playlist(&q), id).await?;
-                Window::from_body(&response.body, uid)
+                Window::from_body(&response.body, uid, raw_offset)
                     .map_err(|_| protocol::err(id, ErrorCode::ProviderError, "provider_error"))
             }
         })
