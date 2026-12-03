@@ -1646,7 +1646,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "player"
-version = "1.1.7"
+version = "1.1.8"
 dependencies = [
  "idna_adapter",
  "lazy_static",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "provider"
-version = "1.1.7"
+version = "1.1.8"
 dependencies = [
  "base64 0.22.1",
  "idna_adapter",

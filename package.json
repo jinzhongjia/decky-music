@@ -1,6 +1,6 @@
 {
   "name": "decky-music",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jinzhongjia/decky-music.git"
@@ -26,13 +26,13 @@
   "remote_binary": [
     {
       "name": "player",
-      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.7/player-linux-x64",
-      "sha256hash": "5164109f0d0ec8144fa5e6ea1dba56de683e37feb7ca9b71006fa707af286198"
+      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.8/player-linux-x64",
+      "sha256hash": "fb86ff4b329fa13726475fb455aa8628a3082a79c2a8755986a8f673e86e43ee"
     },
     {
       "name": "provider",
-      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.7/provider-linux-x64",
-      "sha256hash": "3ff1b2656d6c224e5d31d0bc2657d93e45cb0171d6fb6cbccceb0255ea9099de"
+      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.8/provider-linux-x64",
+      "sha256hash": "8831f844422bede4478d256030af81734aee434ed8a9b2442db8a6ff3eddeae8"
     }
   ],
   "dependencies": {
