@@ -4,6 +4,27 @@
 
 ---
 
+## 网易云登录态歌单超 100 个时自建 / 收藏仍报「音乐源出错」（已真机验证）
+
+- 现象（2026-12-03，v1.1.7 真机日志）：网易云登录态点击「我的 → 自建歌单 / 收藏歌单」整页报「音乐源出错」；
+  日志仅见 `created_playlists failed: provider_error` / `fav_playlists failed: provider_error`，同一会话红心与资产计数正常。
+- 根因：登录态查自己账号的 `/weapi/user/playlist` 与匿名查公开接口行为不同，上游无视 `limit=100`
+  一次性返回全部 148 个歌单（自建 69 + 收藏 79，`more=false`），触发 `Window::from_body` 的 `regular > WINDOW` 拦截；
+  同时用户收藏的他人 `specialType=5` 歌单实际占用分页偏移，只有首窗口用户自己创建的 `specialType=5`（「我喜欢的音乐」）不占偏移。
+- 修复：移除 `regular > WINDOW` 异常页拦截（内存仍由缓存的 `MAX_BYTES` 与 `MAX_WINDOWS` 约束），
+  按每页实际消耗偏移 `advance` 推进 `raw_offset`（仅首窗口扣除自建 `specialType=5`），`advance == 0` 或 `more == false` 时结束翻页。
+- 验证：
+  - 本地单测与检查：`cargo test --workspace` 全过（`provider` 77、`player` 33、`wire` 14），
+    `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets` 与 `tests/test_docs.py` 通过。
+  - 构建与 ABI：使用固定工具链镜像重建 `x86_64` `provider`（SHA-256 `7cda6ee8e7a6e61939bcd0be9fc063452859ccf802d640ff877ad846c6548e15`），
+    `check-binaries.py` 通过（最高 GLIBC 2.34 ≤ 2.39），设备 `ldd` 仅依赖基础 libc 运行库。
+  - Steam Deck 真机：替换 `provider` 并重启 `plugin_loader` 后，`get_created_playlists`（50+19=69）与
+    `get_fav_playlists`（50+29=79）全页返回 `ok: true`、无重复无漏项且首屏后命中缓存（0–1 ms）；
+    大屏 UI「我的 → 自建歌单 / 收藏歌单」卡片网格及点进歌单详情曲目均正常渲染、无报错横幅，插件日志无 `provider_error` 或 stderr 异常。
+    此次仅验证并侧载更新设备 `provider`，未发版、未改 `remote_binary`。
+
+---
+
 ## 网易云歌单满 100 个时自建 / 收藏整页报「音乐源出错」
 
 - 现象（用户反馈，v1.1.4 正式版日志）：「我的音乐」自建与收藏都显示音乐源出错；日志只有
