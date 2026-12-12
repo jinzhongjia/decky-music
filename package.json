@@ -27,7 +27,7 @@
     {
       "name": "backend",
       "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.2.0/backend-linux-x64",
-      "sha256hash": "f8a8ed97a26520025376d45563326f04deb4aa682b1f6fe8e80263e80348b644"
+      "sha256hash": "0e701ea62dc99939d47e308f53ca9506531bc747b9b07840dab65c1d9172f941"
     }
   ],
   "dependencies": {
