@@ -25,14 +25,9 @@
   },
   "remote_binary": [
     {
-      "name": "player",
-      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.8/player-linux-x64",
-      "sha256hash": "fb86ff4b329fa13726475fb455aa8628a3082a79c2a8755986a8f673e86e43ee"
-    },
-    {
-      "name": "provider",
-      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.8/provider-linux-x64",
-      "sha256hash": "8831f844422bede4478d256030af81734aee434ed8a9b2442db8a6ff3eddeae8"
+      "name": "backend",
+      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.8/backend-linux-x64",
+      "sha256hash": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   ],
   "dependencies": {

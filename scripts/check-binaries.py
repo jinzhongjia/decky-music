@@ -2,7 +2,7 @@
 """Gate release ELF files against the x86-64, glibc 2.39 baseline.
 
 Requires Python's stdlib and GNU readelf (binutils); never executes input binaries.
-Inputs are the player / provider executables (or their release-asset names).
+Inputs are the backend executable (or its release-asset name).
 """
 
 import argparse
@@ -16,10 +16,8 @@ from pathlib import Path
 GLIBC_BASELINE = (2, 39)
 SYSTEM_LIBRARIES = {"libc.so.6", "libm.so.6", "libgcc_s.so.1", "ld-linux-x86-64.so.2"}
 MAIN_ROLES = {
-    "player": "player",
-    "player-linux-x64": "player",
-    "provider": "provider",
-    "provider-linux-x64": "provider",
+    "backend": "backend",
+    "backend-linux-x64": "backend",
 }
 # DT_RELR's named ABI requirement first appeared in glibc 2.36. Unknown named
 # requirements must fail closed rather than vanish from a numeric-version regex.
@@ -77,8 +75,8 @@ def inspect_output(output, role=None):
         ):
             raise CheckError(f"{role} is not an executable ELF with an entry point")
     needed = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", output))
-    if role in {"player", "provider"}:
-        allowed = SYSTEM_LIBRARIES | ({"libasound.so.2"} if role == "player" else set())
+    if role == "backend":
+        allowed = SYSTEM_LIBRARIES | {"libasound.so.2"}
         unexpected = needed - allowed
         if unexpected:
             raise CheckError(
@@ -117,7 +115,7 @@ def check_path(path):
             raise CheckError("input is not an ELF file")
     role = MAIN_ROLES.get(path.name)
     if role is None:
-        raise CheckError("unknown binary name; expected player/provider or their release assets")
+        raise CheckError("unknown binary name; expected backend or its release asset")
     # Downloaded release assets may be 0644 until the installer chmods them.
     highest = check_elf(path, role)
     version = ".".join(map(str, highest)) if highest else "none (static/no versioned requirement)"
@@ -130,7 +128,7 @@ def main(argv=None):
         "paths",
         nargs="+",
         type=Path,
-        help="player / provider ELF file or release asset",
+        help="backend ELF file or release asset",
     )
     args = parser.parse_args(argv)
     if shutil.which("readelf") is None:

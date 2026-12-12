@@ -56,26 +56,21 @@ class TestElfRequirements(unittest.TestCase):
 
     def test_main_requires_entry_point(self):
         with self.assertRaises(checker.CheckError):
-            checker.inspect_output(readelf_output().replace("0x1000", "0x0"), "provider")
+            checker.inspect_output(readelf_output().replace("0x1000", "0x0"), "backend")
 
-    def test_player_and_provider_dynamic_dependency_boundaries(self):
+    def test_backend_dynamic_dependency_boundaries(self):
         self.assertEqual(
             checker.inspect_output(
-                readelf_output(needed=("libc.so.6", "libasound.so.2")), "player"
+                readelf_output(needed=("libc.so.6", "libasound.so.2")), "backend"
             ),
             (2, 39),
         )
-        for role, library in (
-            ("player", "libpulse.so.0"),
-            ("player", "libssl.so.3"),
-            ("provider", "libasound.so.2"),
-            ("provider", "libcrypto.so.3"),
-        ):
+        for library in ("libpulse.so.0", "libssl.so.3", "libcrypto.so.3"):
             with (
-                self.subTest(role=role, library=library),
+                self.subTest(library=library),
                 self.assertRaises(checker.CheckError),
             ):
-                checker.inspect_output(readelf_output(needed=(library,)), role)
+                checker.inspect_output(readelf_output(needed=(library,)), "backend")
 
 
 class TestReleaseGate(unittest.TestCase):
@@ -103,7 +98,7 @@ class TestReleaseGate(unittest.TestCase):
         return status, errors.getvalue()
 
     def test_known_names_pass_and_glibc_ceiling_applies(self):
-        for name in ("player", "provider", "player-linux-x64", "provider-linux-x64"):
+        for name in ("backend", "backend-linux-x64"):
             with self.subTest(name=name):
                 binary = self.root / name
                 self.make_elf(binary)
@@ -116,13 +111,13 @@ class TestReleaseGate(unittest.TestCase):
         self.make_elf(unknown)
         self.assertEqual(self.cli(unknown)[0], 1)
         self.assertEqual(self.cli(self.root)[0], 1)
-        text = self.root / "provider"
+        text = self.root / "backend"
         text.write_text("not an elf")
         self.assertEqual(self.cli(text)[0], 1)
 
     def test_release_filenames_keep_dependency_policy(self):
         result = subprocess.CompletedProcess([], 0, readelf_output(needed=("libssl.so.3",)), "")
-        for name in ("player-linux-x64", "provider-linux-x64"):
+        for name in ("backend-linux-x64",):
             with (
                 self.subTest(name=name),
                 patch.object(self, "readelf", return_value=result),

@@ -43,7 +43,7 @@
   }
 
   // 白名单外:Bridge 上真实存在但不该暴露成 RPC —— 必须失败
-  for (const m of ["start", "unload", "_ensure_provider"]) {
+  for (const m of ["start", "unload", "_ensure_provider", "_ensure_backend"]) {
     try {
       await call(m);
       out.push(`LEAK ${m} -> 竟然可调用(白名单失效)`);
