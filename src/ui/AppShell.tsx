@@ -13,6 +13,7 @@ import { FaMusic } from "react-icons/fa";
 import { t } from "../i18n";
 import { openQueueOverlay } from "../overlays/QueueOverlay";
 import { togglePlay, usePlayer } from "../player/usePlayer";
+import { eqBarHeights } from "./eqBars";
 import { cancelInitialFocus, createPageFocusState, cyclePage, selectPage } from "./pageFocus";
 import { theme } from "./theme";
 
@@ -228,21 +229,13 @@ function NowPlayingBadge({ accent }: { accent: string }) {
   );
 }
 
-// 三根竖条 EQ:播放时动画,暂停时静止低条。keyframes 只注入本组件。
+// 三根竖条 EQ:播放时三根不等高静止条,暂停时三根低条。
+// 不用 CSS 动画:Steam 的 Chromium 里任何在跑的动画都持续产帧烧 CPU(见 ui-rules.md)。
 function EqBars({ playing, color }: { playing: boolean; color: string }) {
   return (
     <div style={{ display: "flex", alignItems: "flex-end", gap: 2, height: 14, flexShrink: 0 }}>
-      <style>{`@keyframes dmEq{0%{height:30%}50%{height:100%}100%{height:30%}}`}</style>
-      {[0, 1, 2].map((i) => (
-        <span
-          key={i}
-          style={{
-            width: 3,
-            height: "30%",
-            background: color,
-            animation: playing ? `dmEq 0.9s ease-in-out ${i * 0.2}s infinite` : "none",
-          }}
-        />
+      {eqBarHeights(playing).map((height, i) => (
+        <span key={i} style={{ width: 3, height, background: color }} />
       ))}
     </div>
   );
