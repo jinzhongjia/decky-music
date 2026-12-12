@@ -30,7 +30,7 @@ backend 是一个 Rust 二进制:workspace 含 `wire`、`player`、`provider` �
 `data[0].level` 才是实际档位(上报它,不报请求档)。每首歌的 `max_quality` 来自 `privilege.plLevel`
 (按拉列表时的账号算;歌单 / 歌曲详情的 `privileges` 是平行数组,按 id 配对),只决定拿不到 URL 时
 是否继续逐档兜底:`none`(当前账号放不了)到此为止,未知或与实际不符时照旧往下试。
-依赖 fork 的 `feat/sync-upstream-2026-10` 分支(`jinzhongjia/ncm-api-rs`),由 Cargo.lock 固定提交。
+依赖 fork 的 `main` 分支(`jinzhongjia/ncm-api-rs`),由 Cargo.lock 固定提交。
 
 ## QQ 音乐后端 — QQMusicApi-rs(Rust)
 
