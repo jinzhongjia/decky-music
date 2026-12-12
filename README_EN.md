@@ -76,8 +76,11 @@ navigation.
   **Music** item is also injected into Steam's left main menu (an optional enhancement that silently
   falls back to the quick menu if injection fails).
 - **Chinese and English UI:** automatically follows the Steam client language.
-- **Failure isolation:** the QQ/NetEase providers and player are separate processes. Network, data,
-  or backend failures degrade to an in-plugin error state instead of taking down the Steam UI.
+- **Failure isolation:** the player and provider components run on separate threads inside the
+  single `backend` process. Network or data failures degrade to an in-plugin error state instead of
+  taking down the Steam UI; a component thread exiting or the backend being judged dead restarts
+  `backend` and interrupts playback; the bridge records the breakpoint and the next play press
+  continues from there.
   Playback errors surface both as an in-plugin banner and a Steam system toast, so you see them while
   playing a game.
 - **Stream resume:** if the stream is cut off, the next press of play resumes from where it stopped;
@@ -98,9 +101,9 @@ navigation.
   crashes before importing plugins, which removes both the Decky Quick Access tab and the left-side
   **Music** entry.
 - Access to the download source during installation — GitHub for the normal build, a Cloudflare
-  mirror for the CN build. Decky downloads and SHA-256 verifies two binaries: the player and the
-  provider (which serves both QQ Music and NetEase). The offline "full" build bundles both, so it
-  downloads nothing.
+  mirror for the CN build. Decky downloads and SHA-256 verifies one binary, `backend`, which
+  contains the player component and serves both QQ Music and NetEase through its provider
+  component. The offline "full" build bundles it, so it downloads nothing.
 
 ### Install Manually
 
@@ -117,11 +120,11 @@ Decky's manual installer currently accepts only a ZIP URL. See the
 ### China (CN) install
 
 If GitHub is slow or unreliable on your network, use the CN build — the plugin zip
-and both dependency binaries are served from a Cloudflare mirror.
+and the `backend` binary are served from a Cloudflare mirror.
 
 1. In Decky's **Manual Plugin Install**, paste:
    `https://dl.nvimer.org/decky_music/decky-music-cn.zip`
-2. After install it behaves exactly like the normal build; both binaries are
+2. After install it behaves exactly like the normal build; `backend` is
    downloaded and SHA-256 verified from the same mirror.
 
 > The CN build is functionally identical to the normal build — only the download
@@ -130,7 +133,7 @@ and both dependency binaries are served from a Cloudflare mirror.
 ### Offline install (full build)
 
 When the network is restricted, or you would rather Decky not fetch binaries during installation,
-use `Decky.Music.full.zip`: both binaries ship inside `bin/` and `remote_binary` is stripped
+use `Decky.Music.full.zip`: `backend` ships inside `bin/` and `remote_binary` is stripped
 from `package.json`, so installation performs zero downloads. Install it exactly like the normal
 build (paste that asset's URL into Manual Plugin Install). The trade-off is a larger download, and
 binaries that are not refreshed by Decky's remote verification — reinstall the whole zip to upgrade.
@@ -169,26 +172,26 @@ binaries that are not refreshed by Decky's remote verification — reinstall the
 ```mermaid
 graph LR
   UI[React UI<br/>QAM + /music] <-->|Decky callable / emit| BR[Python bridge<br/>Single source of truth]
-  BR <-->|UDS + NDJSON v1| PROVIDER[provider<br/>Rust: QQ Music + NetEase]
-  BR <-->|UDS + NDJSON v1| PLAYER[player<br/>Rust]
-  PLAYER -->|reqwest + rodio| AUDIO[ALSA / PipeWire]
-  PLAYER <-->|MPRIS2 D-Bus| MEDIA[System media widgets<br/>Bluetooth headset keys]
+  BR <-->|UDS + NDJSON v2| BACKEND[backend<br/>Rust single binary: player + provider components]
+  BACKEND -->|reqwest + rodio| AUDIO[ALSA / PipeWire]
+  BACKEND <-->|MPRIS2 D-Bus| MEDIA[System media widgets<br/>Bluetooth headset keys]
 ```
 
 - The UI communicates only with the bridge through `src/api.ts`; it never receives playback URLs or
   audio streams.
 - `main.py` is the Decky callable facade: a `CALLABLES` allowlist plus `__getattr__` forwarding to
   the bridge. `py_modules/bridge.py` manages state, persistence, events, and child processes.
-- One resident provider process serves both QQ Music and NetEase; requests carry a source tag, so
-  switching sources never restarts a process. The player stays in its own process and directly
-  streams, decodes, and outputs audio through the system audio stack.
+- One resident `backend` process: its provider component serves both QQ Music and NetEase;
+  requests are routed by `target` and source tag, so switching sources never restarts a process.
+  The player component runs on its own thread and directly streams, decodes, and outputs audio
+  through the system audio stack.
 - The bridge runs inside Decky's frozen CPython runtime, so it uses only the Python standard library.
-- The bridge and child processes use Unix domain sockets and NDJSON protocol v1 without opening a
-  local TCP port; both Rust binaries share the `wire` crate for the protocol.
-- Only the player exposes MPRIS; external control actions are forwarded to the bridge, which remains
-  the single source of truth.
-- Decky downloads the two external programs (player, provider) through `remote_binary` and verifies them with the
-  SHA-256 hashes in `package.json` (except for the full offline build, which ships them inside the
+- The bridge and `backend` use Unix domain sockets and NDJSON protocol v2 without opening a
+  local TCP port; both Rust components share the `wire` crate for the protocol.
+- Only the player component of `backend` exposes MPRIS; external control actions are forwarded to
+  the bridge, which remains the single source of truth.
+- Decky downloads the one external program (`backend`) through `remote_binary` and verifies it with the
+  SHA-256 hash in `package.json` (except for the full offline build, which ships it inside the
   zip).
 
 See [`docs/design/`](docs/README.md) for the full constraints, protocol, and technology decisions.
@@ -200,7 +203,7 @@ See [`docs/design/`](docs/README.md) for the full constraints, protocol, and tec
 - Node.js and `pnpm 11.3.0`
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/) for QQ provider development
 - A Rust toolchain for local checks
-- Docker for building SteamOS-compatible Rust and QQ provider release artifacts
+- Docker for building SteamOS-compatible Rust `backend` release artifacts
 - A Steam Deck reachable over SSH for device deployment and verification
 
 ### Install Frontend Dependencies
@@ -230,14 +233,14 @@ Release and device deployment use compatible toolchains inside Docker to avoid b
 newer glibc than SteamOS:
 
 ```bash
-bash scripts/build-rust.sh -p player -p provider
+bash scripts/build-rust.sh -p backend
 ```
 
-Artifacts are written to `target/release/player` and `target/release/provider`.
+Artifacts are written to `target/release/backend`.
 
 Build images are pinned by digest. The build scripts automatically run `scripts/check-binaries.py`
-to check x86-64 ELF files, glibc requirements no newer than 2.39, and both executables' dynamic
-dependency allowlists.
+to check x86-64 ELF files, glibc requirements no newer than 2.39, and the executable's dynamic
+dependency allowlist.
 These checks establish ABI boundaries, not on-device audio, controller, scaling, or suspend/resume compatibility.
 
 ### Deploy to a SteamOS Development Device
@@ -247,7 +250,7 @@ DECK_HOST=<user>@<steamos-ip> bash scripts/deploy.sh
 ```
 
 `scripts/deploy.sh` builds the frontend, packages the plugin, copies existing binaries, and restarts
-`plugin_loader`. It **does not rebuild** the player or provider. After changing `player/`,
+`plugin_loader`. It **does not rebuild** `backend`. After changing `backend/`, `player/`,
 `provider/`, or `wire/`, run the build command above before deploying.
 
 `DECK_HOST` is required; the SSH login does not have to be named `deck`. Before building, the script
@@ -257,7 +260,7 @@ If it cannot reliably discover it, it stops rather than guessing `/home/deck`. O
 Writable directories belong to the service's `UNPRIVILEGED_USER` (or the uniquely matching user home),
 not the SSH login. A directory override does not override account resolution: indirect environment
 files or an ambiguous account require explicit, literal service configuration first.
-Both prebuilt binaries must be present; ABI checks run before packaging.
+The prebuilt `backend` binary must be present; ABI checks run before packaging.
 If remote sudo needs a password, provide it through the `DECK_PASS` environment variable, never in scripts or the repository.
 
 Record compatibility checks separately: actual user/UID and install path, SteamOS/Steam/Decky versions,
@@ -272,9 +275,10 @@ no such device is currently available.
 | `src/` | React UI, player screens, provider screens, and the only frontend API layer |
 | `main.py` | Decky `Plugin` facade: `CALLABLES` allowlist plus `__getattr__` forwarding to the bridge |
 | `py_modules/` | Standard-library-only bridge, playback queue, protocol, and logging code |
-| `player/` | Rust audio player for streaming, decoding, playback, controls, and MPRIS |
-| `wire/` | Rust implementation of bridge↔child protocol v1, shared by player and provider |
-| `provider/` | Unified Rust source process: QQ Music backend on `QQMusicApi-rs` + NetEase backend on `ncm-api-rs` |
+| `backend/` | Rust bin crate, the only released binary: connects the socket, single-writes frames, dispatches by `target` to both components |
+| `player/` | Rust lib component (inside `backend`) for streaming, decoding, playback, controls, and MPRIS |
+| `wire/` | Rust implementation of bridge↔`backend` protocol v2, shared by the player and provider components |
+| `provider/` | Provider component (lib crate inside `backend`): QQ Music backend on `QQMusicApi-rs` + NetEase backend on `ncm-api-rs` |
 | `tests/` | Bridge, protocol, settings, and frontend behavior tests |
 | `docs/` | `design/`, `plan/`, and `record/` documents; see [`docs/README.md`](docs/README.md) |
 | `scripts/` | SteamOS-compatible builds, device deployment, and full / CN release packaging |

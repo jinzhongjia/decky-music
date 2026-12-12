@@ -11,7 +11,7 @@ PHASE_TERMS = re.compile(
 TIMELINE_TERMS = re.compile(r"本轮|早期|修订|历史")
 RULE_STATEMENT = re.compile(r"不使用阶段代号|也不写")
 LINK = re.compile(r"\]\(([^)\s]+)\)|<a href=\"([^\"]+)\"")
-CODE_DIRS = ("src", "py_modules", "player/src", "provider/src", "wire/src", "tests")
+CODE_DIRS = ("src", "py_modules", "player/src", "provider/src", "backend/src", "wire/src", "tests")
 CODE_SUFFIXES = {".ts", ".tsx", ".mjs", ".py", ".rs"}
 
 

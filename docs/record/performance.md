@@ -4,6 +4,40 @@
 
 ---
 
+## 合并 player 与 provider 为单一 backend 进程的真机验证（2026-12-12，Steam Deck，SteamOS kernel 7.2.15-valve1，dev 侧载）
+
+- 二进制：backend 7,082,960 字节（旧 player 4,350,504 + provider 4,699,344 = 9,049,848）。ABI：x86-64、最高 GLIBC 2.39，
+  NEEDED libasound.so.2 libgcc_s.so.1 libm.so.6 libc.so.6。
+- 内存（QQ 无损播放中，`smaps_rollup`）：旧 player Rss 18100 kB / Pss 12079 kB、provider Rss 18096 kB / Pss 15594 kB，
+  合计 Rss 36196 kB / Pss 27673 kB；新 backend Rss 24816 kB / Pss 18904 kB。
+  这组对比条件不对等（旧版测前已跑过多轮操作，新版刚启动），不能作为合并收益；以下面的 A/B 为准。
+  线程：backend 8 个（主线程、player、provider、音频线程、PipeWire/ALSA 线程），旧两进程合计 6+1。
+- 线程 nice 实测：player 5、provider 10、音频/PipeWire 线程 5、主线程 0（本次改动已把主线程降到 5，待复验）。
+- 延迟：`song_url` 约 90 ms、player load 约 150 ms、pause/seek/volume ≤1 ms。
+- 功能（QQ 与 NCM 均已登录）：搜索歌曲/歌单/热搜、推荐、榜单、发现、每日歌曲（31 首）、play_queue、歌词、评论、
+  like_state、pause/resume/seek/volume、next/prev、自然播完自动切下一首（NCM）、QQ 猜你喜欢电台 + next、
+  NCM 私人 FM + fm_trash、provider qq↔ncm 切换、account、自建歌单——全部通过。PipeWire sink input
+  “PipeWire ALSA [backend]” 已 uncorked；MPRIS `org.mpris.MediaPlayer2.decky_music.*` PlaybackStatus=Playing；
+  正在播放页 5 秒内进度 0:20→0:25 且歌词滚动正常。
+- 故障注入：`kill -9` backend（NCM FM 播放中）→ 断点记在 15.0 s，resume 后 907 ms 重拉 backend、凭证重注，
+  在电台模式下从 15 s 续播。`SIGSTOP` backend → 首个 search_songs 31.4 s 后返回（30 s 通道超时 → 杀 backend →
+  重拉 → 请求重试成功），下一请求 441 ms，冻结进程被回收，播放中断（预期代价）。删 `bin/backend` → 请求快速失败
+  （≤83 ms）、`get_provider` error=provider_start_failed、`get_playback` player_failed=true、UI 显示启动失败横幅且不冻；
+  恢复二进制后下一条命令重拉，QQ 搜索与播放恢复。
+- 用户真机确认：播放出声正常；睡眠唤醒后正常。
+- 合并前后 A/B（同机同账号同歌单，QQ 无损播放稳态 3 分钟，每 15 s 采样）：v1.1.8 双进程 Rss 35.3 MB / Pss 26.7 MB，
+  合并后 Rss 31.3 MB / Pss 25.3 MB（-11% / -5%）；CPU 约 1.1% 单核、控制命令与切歌延迟均持平。
+- 后续优化后同法复测：Rss 20.0 MB / Pss 14.0 MB（相对 v1.1.8 -43% / -48%），3 分钟内无增长；backend CPU 约 0.94% 单核。
+  主要来自关闭 THP（优化前 13.9 MB 匿名内存中 10.2 MB 为大页）、空闲后 `malloc_trim`、拉流缓冲缩小。
+- Steam UI（全部 steamwebhelper 进程合计，单核百分比，播放中各采样 20 s）：正在播放页 70.2% → 6.3%，搜索页 48.9% → 2.8%；
+  同期 Steam 主页播放中 1.4%–1.6%。主因是顶栏 EQ 竖条的 CSS 动画与正在播放页每 300 ms 整页重渲染。
+- 优化后回归：QQ / NCM 搜索、播放、歌词、评论、三种电台、切歌、自动续播、切源通过；`kill -9` 后 resume 1.0 s 恢复；
+  正在播放页歌词首次定位与跟随正确。优化版的出声听感与睡眠唤醒未重新确认。
+- 未验证：非 Deck 硬件；release 打包安装（侧载 zip 为手工组装，Decky CLI 仅 linux；
+  `package.json` 的 remote_binary sha256 在正式发布前仍为占位）。
+
+---
+
 ## 二进制与安装包瘦身（已真机验证；full 包离线安装待验）
 
 - 构建：`build-rust.sh` 改为每个 `-p` 单独一次 `cargo build`。合在一次调用里时 cargo 会合并两个包的依赖特性，

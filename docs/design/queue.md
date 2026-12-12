@@ -43,7 +43,7 @@
 
 ## 3. Bridge 队列控制
 
-bridge 必须处理 player 的 `ended` 事件以决定下一首。协议 v1 事件形态为 `{"ev":"player","type":"ended","data":{}}`，即 `protocol.ChildEvent(ev="player", type="ended")`。
+bridge 必须处理 player 的 `ended` 事件以决定下一首。协议 v2 事件形态为 `{"ev":"player","type":"ended","data":{}}`，即 `protocol.ChildEvent(ev="player", type="ended")`。
 
 自动切歌逻辑：
 

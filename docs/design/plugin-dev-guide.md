@@ -30,7 +30,7 @@ A Decky plugin is not an ordinary web application with its own browser and Pytho
 - Game Mode adds controller focus, system overlays, display scaling, audio-session routing, and suspend/resume behavior that desktop tests do not cover.
 - The SSH account, the plugin's sandbox account, and the service account are not necessarily the same identity.
 
-**Project policy:** decky-music keeps its bridge strictly standard-library-only. Third-party provider libraries and native audio dependencies live in separate executables. This is a deliberate compatibility boundary, not a claim that every Decky plugin requires multiple processes.
+**Project policy:** decky-music keeps its bridge strictly standard-library-only. Third-party provider libraries and native audio dependencies live in the separate `backend` executable. This is a deliberate compatibility boundary, not a claim that every Decky plugin requires multiple processes.
 
 Use plugin-specific Python module names. We encountered a real startup failure when `import settings` resolved to the host's `decky_loader.settings` instead of our new file. The implementation is now named [`music_settings.py`](../../py_modules/music_settings.py). Add a subprocess import regression that preloads conflicting host modules; a clean local interpreter alone will miss this class of failure.
 
@@ -75,7 +75,7 @@ cd decky-music
 pnpm install --frozen-lockfile
 ```
 
-Install the runtime versions declared by [Checks](../../.github/workflows/checks.yml), rather than copying an old version list into a new machine setup. The repository also requires Git, SSH, rsync, and a Rust toolchain. Rebuilding player/provider for release uses Docker (`scripts/build-rust.sh`); packaging (`scripts/decky-build.sh`) accepts Docker or rootless Podman.
+Install the runtime versions declared by [Checks](../../.github/workflows/checks.yml), rather than copying an old version list into a new machine setup. The repository also requires Git, SSH, rsync, and a Rust toolchain. Rebuilding the `backend` binary for release uses Docker (`scripts/build-rust.sh`); packaging (`scripts/decky-build.sh`) accepts Docker or rootless Podman.
 
 There are three distinct environments:
 
@@ -130,7 +130,7 @@ Centralize framing, parsing, and construction. Bound frame size; the current pro
 
 Use request IDs to match concurrent responses. Hold the write lock only while committing a frame, not for the complete upstream request. Consume ordered domain events separately from the response reader: an event callback that requests another operation must not deadlock the reader it is waiting on.
 
-Connection identity matters independently of request IDs. Bind queued work to an immutable connection/session origin. Old EOF, responses, QR events, or login success must not act on a replacement connection. Our provider socket path changes with its session; discover the actual `--socket` argument instead of hardcoding `provider.sock` in diagnostic tools.
+Connection identity matters independently of request IDs. Bind queued work to an immutable connection/session origin. Old EOF, responses, QR events, or login success must not act on a replacement connection. Our backend socket path changes with its session (`backend-EPOCH.sock`); discover the actual `--socket` argument instead of hardcoding a socket name in diagnostic tools.
 
 ## 6. Make asynchronous work disposable
 
@@ -237,16 +237,16 @@ Our [plugin entry](../../src/index.tsx) owns `startPlayer`/`stopPlayer`; [lifecy
 All commands below run from the repository root.
 
 ```bash
-# Rebuild every runtime whose code or dependencies changed.
-bash scripts/build-rust.sh -p player -p provider
+# Rebuild the backend runtime when its code or dependencies changed.
+bash scripts/build-rust.sh -p backend
 
 # Explicit artifact checks; the build script also runs them.
-python3 scripts/check-binaries.py target/release/player target/release/provider
+python3 scripts/check-binaries.py target/release/backend
 ```
 
-The current project ABI gate checks x86-64 ELF, a glibc requirement no newer than 2.39, and allowed dynamic dependencies (the unified provider may only need basic libc runtime libraries). The plugin's stated runtime boundary is glibc 2.39 or newer. These are project constraints, not a promise about every SteamOS release.
+The current project ABI gate checks x86-64 ELF, a glibc requirement no newer than 2.39, and allowed dynamic dependencies for the single `backend` binary (basic libc runtime libraries plus `libasound`). The plugin's stated runtime boundary is glibc 2.39 or newer. These are project constraints, not a promise about every SteamOS release.
 
-For the player, the application-specific native dependency is `libasound`; normal platform libraries such as libc, libm, and libgcc may also be present. ABI checks do not prove audio routing or audible output.
+For `backend`, the application-specific native dependency is `libasound`; normal platform libraries such as libc, libm, and libgcc may also be present. ABI checks do not prove audio routing or audible output.
 
 Package through the pinned helper:
 
@@ -279,7 +279,7 @@ bash scripts/deploy.sh
 
 If remote sudo needs a password, provide `DECK_PASS` through the authentication environment, not a source file or a literal command recorded in history. `DECK_PLUGIN_PATH` is an explicit override for an existing plugins directory, not a substitute for correct account discovery.
 
-**Important:** `deploy.sh` copies existing runtime artifacts; it does not rebuild them. Both the player and the provider must be available. It also clears local `out/`, `dist/`, and `/tmp/decky`, and restarts `plugin_loader`. Do not store hand-authored data in those build locations, and remember that restarting the service affects other loaded plugins too. The full deploy script still uses host sudo; the rootless packaging example is not a rootless deployment command.
+**Important:** `deploy.sh` copies existing runtime artifacts; it does not rebuild them. The `backend` binary must be available. It also clears local `out/`, `dist/`, and `/tmp/decky`, and restarts `plugin_loader`. Do not store hand-authored data in those build locations, and remember that restarting the service affects other loaded plugins too. The full deploy script still uses host sudo; the rootless packaging example is not a rootless deployment command.
 
 Never infer the install directory from the SSH user's home. Our deploy helper discovers it from service configuration and validates the plugin's sandbox owner. Keep the plugin root read-only; grant only the access required by the installation layout: `bin/` for the downloaded executables and `py_modules/` for Python's import cache. Do not use `chmod 777` as a repair strategy.
 
@@ -422,7 +422,7 @@ For decky-music:
 1. Start from reviewed, tested, device-verified changes and an authorized release request.
 2. Distinguish a runtime-binary change from a zip-only bridge/UI/documentation change.
 3. Update version metadata and applicable locks consistently.
-4. Rebuild changed native/provider artifacts, hash the actual outputs, upload them, and update tag-pinned `remote_binary` entries.
+4. Rebuild the changed `backend` artifact, hash the actual output, upload it, and update the tag-pinned `remote_binary` entry.
 5. Let the release workflow build installers, then download and inspect the published files.
 6. Check normal, self-contained/full, and CN variants against their intended manifests and hashes.
 7. Exercise an actual release installation; transferring a ZIP or successfully sideloading is not installer acceptance.
