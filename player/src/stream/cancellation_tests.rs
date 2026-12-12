@@ -110,6 +110,7 @@ async fn serve(mut socket: TcpStream, _connection: Connection) {
 fn request(id: u64, url: String) -> protocol::Request {
     protocol::Request {
         id,
+        target: None,
         cmd: "load".into(),
         args: json!({"url": url}),
         provider: None,

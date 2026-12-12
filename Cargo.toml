@@ -1,11 +1,43 @@
 [workspace]
 resolver = "2"
-members = ["wire", "player", "provider"]
+members = ["wire", "player", "provider", "backend"]
 
 [profile.release]
 strip = true
 lto = true
-# 体积优先:两个二进制都是 remote_binary 下载、常驻 Deck 内存;单一 codegen unit 让 LTO 去重更彻底。
+# 体积优先:backend 是 remote_binary 下载、常驻 Deck 内存;单一 codegen unit 让 LTO 去重更彻底。
 # 不用 panic = "abort":任务内 panic 现在只影响该任务,abort 会让整个进程(含正在出声的 player)退出。
 codegen-units = 1
 opt-level = "z"
+
+# 体积优先的全局 "z" 会让音频热路径里每样本调用的小函数不内联(实测 rodio/symphonia
+# 的逐样本迭代链是播放期 CPU 大头)。只给真正跑逐样本代码的包开 opt-level = 3:
+# 换内联与向量化,代价是这些包的代码体积变大(backend 是下载件,须盯着体积)。
+# 名单只含 Cargo.lock 里实际存在的包;新增解码格式时同步补这里。
+[profile.release.package.rodio]
+opt-level = 3
+[profile.release.package.symphonia-core]
+opt-level = 3
+[profile.release.package.symphonia-bundle-flac]
+opt-level = 3
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = 3
+[profile.release.package.symphonia-format-ogg]
+opt-level = 3
+[profile.release.package.symphonia-format-isomp4]
+opt-level = 3
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+[profile.release.package.cpal]
+opt-level = 3
+[profile.release.package.dasp_sample]
+opt-level = 3
+
+# 性能分析专用:在 Steam Deck 上测 backend 堆分配与 CPU;继承 release 的优化与 LTO
+# 以保证数据可代表性,只补行号表并保留符号。release 构建永不启用此 profile。
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false

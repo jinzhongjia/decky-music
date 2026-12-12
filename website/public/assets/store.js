@@ -261,7 +261,7 @@
       a.href = urls[a.dataset.dl];
     });
 
-    var parts = ["Decky.Music.zip", "player-linux-x64", "provider-linux-x64"];
+    var parts = ["Decky.Music.zip", "backend-linux-x64"];
     if (
       parts.every(function (n) {
         return assets[n];

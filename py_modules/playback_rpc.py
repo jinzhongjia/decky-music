@@ -15,7 +15,7 @@ class PlaybackRPC:
         return {
             **self.playback.snapshot(),
             "volume": self.settings.get("volume", 0.8),
-            "player_failed": getattr(self, "player_failed", False),  # 启动失败回灌兜底(#38)
+            "player_failed": self.player_failed,  # 启动失败回灌兜底(#38)
         }
 
     async def get_queue(self) -> dict:

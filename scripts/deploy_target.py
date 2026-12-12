@@ -261,7 +261,7 @@ def install_remote(name, override, expected, upload):
         plugin = unpack_plugin(Path(upload) / "plugin.zip", Path(temporary), name)
         binary_dir = plugin / "bin"
         binary_dir.mkdir(exist_ok=True)
-        for binary in ("player", "provider"):
+        for binary in ("backend",):
             artifact = Path(upload) / binary
             if artifact.is_file():
                 destination = binary_dir / binary
@@ -330,8 +330,7 @@ def upload_and_install(host, name, override, plugins, archive):
     try:
         artifacts = [
             (Path(archive), "plugin.zip"),
-            (Path("target/release/player"), "player"),
-            (Path("target/release/provider"), "provider"),
+            (Path("target/release/backend"), "backend"),
         ]
         for artifact, filename in artifacts:
             if artifact.is_file():

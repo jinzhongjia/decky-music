@@ -32,7 +32,7 @@ import music_settings
 
 class _FakeConn(ipc.Conn):
     def __init__(self):
-        super().__init__("provider")
+        super().__init__()
 
     async def request(self, *_a, **_k):
         return None

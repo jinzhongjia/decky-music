@@ -40,7 +40,7 @@ def item(name):
 
 class Provider(Conn):
     def __init__(self):
-        super().__init__("provider")
+        super().__init__()
         self.requests = asyncio.Queue()
         self.delayed = {}
 
@@ -74,7 +74,8 @@ class PlayerWire:
     """Only the child endpoint is fake; use Conn's real lock, demux and event pump."""
 
     def __init__(self):
-        self.conn = Conn("player")
+        self.conn = Conn()
+        self.channel = self.conn.player  # Playback 只跟 player 通道视图说话
         self.conn._wlock = WaitingLock()
         self.conn.writer = self
         self.conn.origin = ipc.ConnectionOrigin(1, None)
@@ -85,9 +86,9 @@ class PlayerWire:
         self.events = asyncio.Queue()
         self.event_gate = None
         self.event_started = asyncio.Event()
-        self.conn.on_event = self.on_event
+        self.channel.on_event = self.on_event
         self.read_task = asyncio.create_task(self.conn._read_loop(self.reader, self.conn.origin))
-        self.event_task = asyncio.create_task(self.conn._pump_events())
+        self.event_task = asyncio.create_task(self.channel._pump_events())
 
     def write(self, data):
         frame = json.loads(data)
@@ -115,7 +116,7 @@ class PlayerWire:
         self.event_started.set()
         if self.event_gate:
             await self.event_gate
-        if not self.conn.is_current(origin):
+        if not self.channel.is_current(origin):
             return
         await self.playback.on_player_event(event)
         self.events.put_nowait(event)
@@ -143,7 +144,7 @@ class TestPlaybackCancellation(unittest.IsolatedAsyncioTestCase):
         self.wire = PlayerWire()
         self.addAsyncCleanup(self.wire.close)
         self.provider = Provider()
-        self.pb = Playback(self.wire.conn, self.provider)
+        self.pb = Playback(self.wire.channel, self.provider)
         self.wire.playback = self.pb
 
     async def started(self, name="old"):
@@ -255,7 +256,7 @@ class TestPlaybackCancellation(unittest.IsolatedAsyncioTestCase):
             await ready
             self.wire.conn.writer = self.wire
 
-        self.wire.conn.on_missing = spawn
+        self.wire.channel.on_missing = spawn
         old = await self.started()
         await spawning.get()
         clearing = asyncio.create_task(self.pb.queue_clear())
@@ -411,7 +412,7 @@ class TestPlaybackCancellation(unittest.IsolatedAsyncioTestCase):
         self.wire.held.clear()
         await self.pb.play_queue([item("new")])
         killed = []
-        self.wire.conn.on_dead = lambda: killed.append(True)
+        self.wire.channel.on_dead = lambda: killed.append(True)
         self.wire.conn.pending[frame["id"]].set_exception(asyncio.TimeoutError())
         await old
         self.assertEqual(killed, [])

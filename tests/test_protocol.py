@@ -15,12 +15,43 @@ import protocol  # noqa: E402
 class TestBuild(unittest.TestCase):
     def test_request(self):
         self.assertEqual(
-            protocol.request(1, "search", {"keyword": "abc"}),
-            {"id": 1, "cmd": "search", "args": {"keyword": "abc"}},
+            protocol.request(1, "search", {"keyword": "abc"}, target="player"),
+            {"id": 1, "target": "player", "cmd": "search", "args": {"keyword": "abc"}},
         )
 
     def test_request_default_args(self):
-        self.assertEqual(protocol.request(2, "account"), {"id": 2, "cmd": "account", "args": {}})
+        self.assertEqual(
+            protocol.request(2, "account", target="player"),
+            {"id": 2, "target": "player", "cmd": "account", "args": {}},
+        )
+
+    def test_request_target_is_required(self):
+        with self.assertRaises(TypeError):
+            protocol.request(9, "account")
+        with self.assertRaises(TypeError):
+            protocol.request(9, "account", provider="qq")  # provider 不再推断 target
+
+    def test_request_provider_target_carries_route(self):
+        self.assertEqual(
+            protocol.request(3, "account", provider="qq", target="provider"),
+            {"id": 3, "target": "provider", "cmd": "account", "args": {}, "provider": "qq"},
+        )
+        self.assertEqual(
+            protocol.request(4, "account", {"x": 1}, provider="ncm", target="provider"),
+            {
+                "id": 4,
+                "target": "provider",
+                "cmd": "account",
+                "args": {"x": 1},
+                "provider": "ncm",
+            },
+        )
+
+    def test_request_player_target_never_carries_route(self):
+        self.assertEqual(
+            protocol.request(5, "load", {"url": "u"}, provider="qq", target="player"),
+            {"id": 5, "target": "player", "cmd": "load", "args": {"url": "u"}},
+        )
 
 
 class TestDecodeResponse(unittest.TestCase):
@@ -73,6 +104,22 @@ class TestDecodeEvent(unittest.TestCase):
         )
         self.assertIsInstance(e, protocol.LogEvent)
         self.assertEqual(e.level, "info")
+        self.assertEqual(e.src, "backend")  # 缺 src 按 backend 记
+
+    def test_log_event_src_whitelist(self):
+        for raw_src, expected in (
+            ("player", "player"),
+            ("provider", "provider"),
+            ("backend", "backend"),
+            ("evil-source", "backend"),
+            ("", "backend"),
+            (123, "backend"),
+            (None, "backend"),
+        ):
+            e = protocol.decode_child_message(
+                {"ev": "log", "src": raw_src, "level": "info", "where": "w", "msg": "m"}
+            )
+            self.assertEqual(e.src, expected, raw_src)
 
     def test_bad_log_level(self):
         with self.assertRaises(protocol.ProtocolError):

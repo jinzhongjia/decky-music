@@ -1,7 +1,8 @@
 """Provider messages belong to the selected source on its accepted connection.
 
-The unified provider process stays resident across source switches; only a respawn
-(after death or an unresponsive kill) replaces the connection.
+The backend process stays resident across source switches; only a respawn
+(after death or an unresponsive kill) replaces the connection.  Provider
+messages arrive on the provider channel of the single backend Conn.
 """
 
 import asyncio
@@ -49,7 +50,10 @@ class Writer:
 
     def write(self, data):
         frame = json.loads(data)
-        self.frames.put_nowait(frame)
+        # Volume sync is part of backend spawn now; keep it out of the frame
+        # assertions below (still auto-replied like every other command).
+        if frame["cmd"] != "volume":
+            self.frames.put_nowait(frame)
         if frame["cmd"] not in self.hold:
             self.reader.feed_data(
                 json.dumps({"id": frame["id"], "ok": True, "data": {}}).encode() + b"\n"
@@ -74,12 +78,16 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
         self.peers = []
         self.paths = []
         self.b = Bridge()
-        self.b.settings = {"provider": None, "accounts": {}}
-        self.b.provider = Conn("provider")
+        self.b.settings = {"provider": None, "accounts": {}, "volume": 0.8}
+        self.b.backend = Conn()
+        self.b.player = self.b.backend.player
+        self.b.provider = self.b.backend.provider
         self.b.provider.route = lambda: self.b.selection.provider if self.b.selection else None
-        self.b.provider_proc = None
+        self.b.backend_proc = None
+        self.b.backend_lock = asyncio.Lock()
         self.b.provider_lock = asyncio.Lock()
         self.b.provider_error = None
+        self.b.player_failed = False
 
         async def clear():
             pass
@@ -87,9 +95,11 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
         async def emit(channel, event):
             self.emitted.append((channel, copy.deepcopy(event)))
 
-        async def spawn(_source, _exe, _flag, path):
+        async def spawn(source, exe, _flag, path):
+            self.assertEqual(source, "backend")
+            self.assertTrue(exe.endswith("backend"), exe)
             self.paths.append(path)
-            await self.connect(self.b.provider.session)
+            await self.connect(self.b.backend.session)
             return _LiveProc()
 
         self.b.playback = types.SimpleNamespace(queue_clear=clear)
@@ -115,13 +125,13 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
     async def connect(self, session):
         reader = Reader()
         writer = Writer(reader)
-        task = asyncio.create_task(self.b.provider._accept(reader, writer, session))
+        task = asyncio.create_task(self.b.backend._accept(reader, writer, session))
         self.peers.append((reader, writer, task))
-        await asyncio.wait_for(self.b.provider.connected.wait(), 1)
+        await asyncio.wait_for(self.b.backend.connected.wait(), 1)
         return reader, writer, task
 
     async def shutdown(self):
-        await self.b.provider.close()
+        await self.b.backend.close()
         for reader, _writer, _task in self.peers:
             reader.feed_eof()
         await asyncio.gather(*(peer[2] for peer in self.peers), return_exceptions=True)
@@ -129,7 +139,7 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def respawn(self):
         """Simulate an unresponsive kill followed by the next command's respawn."""
-        self.b._provider_unresponsive()
+        self.b._backend_unresponsive()
         await self.b._ensure_provider(self.b.settings["provider"])
 
     async def login(self, reader, typ, data, which="qq"):
@@ -184,17 +194,22 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
         _reader, writer, _task = self.peers[-1]
         await self.b.provider.request("account")
         frame = await asyncio.wait_for(writer.frames.get(), 1)
-        self.assertEqual((frame["cmd"], frame["provider"]), ("account", "qq"))
+        self.assertEqual(
+            (frame["cmd"], frame["target"], frame["provider"]),
+            ("account", "provider", "qq"),
+        )
         await self.b.set_provider("ncm")
         await self.b.provider.request("account")
         frames = []
         while not writer.frames.empty():
             frames.append(writer.frames.get_nowait())
-        self.assertEqual([f["provider"] for f in frames if f["cmd"] == "account"], ["ncm"])
+        accounts = [f for f in frames if f["cmd"] == "account"]
+        self.assertEqual([f["provider"] for f in accounts], ["ncm"])
+        self.assertEqual([f["target"] for f in accounts], ["provider"])
 
     async def test_playback_request_respawns_a_dead_provider_first(self):
         self.b.provider.on_missing = self.b._provider_missing
-        self.b._provider_unresponsive()
+        self.b._backend_unresponsive()
         self.assertIsNone(self.b.provider.writer)
         response = await asyncio.wait_for(self.b.provider.request("song_url", {"id": "x"}), 2)
         self.assertTrue(response.ok)
@@ -205,10 +220,11 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
             frames.append(writer.frames.get_nowait())
         song_url = [f for f in frames if f["cmd"] == "song_url"]
         self.assertEqual([f["provider"] for f in song_url], ["qq"])
+        self.assertEqual([f["target"] for f in song_url], ["provider"])
 
     async def test_missing_hook_does_not_reenter_while_starting(self):
         self.b.provider.on_missing = self.b._provider_missing
-        self.b._provider_unresponsive()
+        self.b._backend_unresponsive()
         async with self.b.provider_lock:
             response = await asyncio.wait_for(self.b.provider.request("song_url"), 1)
         self.assertFalse(response.ok)
@@ -269,27 +285,37 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await asyncio.wait_for(request, 1)).ok)
 
     async def test_old_request_waiting_for_write_lock_cannot_write_to_replacement(self):
-        await self.b.provider._wlock.acquire()
+        await self.b.backend._wlock.acquire()
         request = asyncio.create_task(
             self.b.provider.request("set_credential", {"cred": "fabricated-old"})
         )
-        while not self.b.provider.pending:
+        while not self.b.backend.pending:
             await asyncio.sleep(0)
-        await self.respawn()
+        # Respawn now syncs player volume on the shared backend connection, which
+        # also waits for this very write lock: run the respawn as a task and
+        # release the lock once the replacement spawn has started.  The stale
+        # request still cannot write, because the kill already replaced
+        # writer/origin before the new spawn connected.
+        respawning = asyncio.create_task(self.respawn())
+        for _ in range(1000):
+            if len(self.paths) >= 2:
+                break
+            await asyncio.sleep(0)
+        self.b.backend._wlock.release()
+        await respawning
         writer = self.b.provider.writer
-        self.b.provider._wlock.release()
         self.assertFalse((await asyncio.wait_for(request, 1)).ok)
         self.assertTrue(writer.frames.empty())
 
     async def test_old_listener_callback_cannot_rebind_after_replacement(self):
-        old_session = self.b.provider.session
+        old_session = self.b.backend.session
         await self.respawn()
         # A respawn listens on a fresh per-session path; a lingering old process cannot connect.
         self.assertEqual(len(self.paths), 2)
         self.assertNotEqual(self.paths[0], self.paths[1])
         current = self.b.provider.writer
         writer = Writer(Reader())
-        await self.b.provider._accept(writer.reader, writer, old_session)
+        await self.b.backend._accept(writer.reader, writer, old_session)
         self.assertTrue(writer.closed)
         self.assertIs(self.b.provider.writer, current)
 
@@ -333,6 +359,13 @@ class TestProviderEventLifecycle(unittest.IsolatedAsyncioTestCase):
             b'{"ev":"login","type":"qr","data":{}}\n{"ev":"login","type":"done","data":{}}\n'
         )
         await asyncio.wait_for(reader.reads.get(), 1)
+        await asyncio.wait_for(reader.reads.get(), 1)
+        # Queue.join() can return in the window between the two lines being
+        # routed on some Python versions; poll the observable outcome instead.
+        for _ in range(100):
+            if len(handled) == 2:
+                break
+            await asyncio.sleep(0.01)
         await asyncio.wait_for(self.b.provider._events.join(), 1)
         self.assertEqual(handled, ["qr", "done"])
 

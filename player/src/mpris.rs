@@ -312,7 +312,7 @@ pub async fn start(ctl: UnboundedSender<String>) -> Option<Arc<MprisServer>> {
     }
 }
 
-// ---- 态更新(socket.rs 侧调用;锁内构造 owned 值,await 时不持锁) ----
+// ---- 态更新(serve.rs 侧调用;锁内构造 owned 值,await 时不持锁) ----
 
 async fn apply_status(srv: &MprisServer, status: PlaybackStatus, pos: f64) {
     let changed = {

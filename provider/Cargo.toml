@@ -3,10 +3,6 @@ name = "provider"
 version = "1.1.8"
 edition = "2021"
 
-[[bin]]
-name = "provider"
-path = "src/main.rs"
-
 [dependencies]
 # 两个音源都作为库使用,在其上包一层 UDS server。网易云不用它自带的 axum HTTP server。
 # QQ:TLS 用 ring,与网易云(reqwest 0.12 rustls)共用同一套加密实现,不再多带一份 graviola;

@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use rodio::Source;
 use serde_json::json;
 use tokio::sync::mpsc as tmpsc;
 
@@ -48,12 +47,8 @@ pub(crate) enum AudioCmd {
         generation: u64,
         failure: Option<&'static str>,
     },
-    Anchor {
-        generation: u64,
-    },
 }
 
-/// 上报给 bridge 的事件,序列化成 NDJSON(协议 v1 event / log 格式)。
 pub(crate) enum AudioEv {
     Playing {
         pos: f64,
@@ -75,7 +70,7 @@ pub(crate) enum AudioEv {
         place: &'static str,
         msg: String,
     },
-    // 仅供 MPRIS(不回传 bridge):seek 后的新位置 / 应用后的音量。socket.rs 的事件泵消费后不转发。
+    // Seeked/Volume 仅供 MPRIS,不回传 bridge。
     Seeked {
         pos: f64,
     },
@@ -87,7 +82,6 @@ pub(crate) enum AudioEv {
 impl AudioEv {
     pub(crate) fn to_ndjson(&self) -> String {
         match self {
-            // wall_ms + pos:UI 本地插值进度(pos + (now - wall_ms))
             AudioEv::Playing { pos } => protocol::event(
                 "player",
                 "playing",
@@ -100,19 +94,16 @@ impl AudioEv {
                 protocol::event("player", "error", json!({"code": code, "message": message}))
             }
             AudioEv::Log { level, place, msg } => log_json(*level, place, msg),
-            // MPRIS-only:事件泵消费后 continue,不走 to_ndjson;给个空串保持 match 穷尽。
+            // MPRIS-only:事件泵消费后不转发。
             AudioEv::Seeked { .. } | AudioEv::Volume { .. } => String::new(),
         }
     }
 }
 
-/// 位置锚点附着在被音频设备实际消耗的 source 上。它不启动定时轮询，缓冲停摆和暂停时
-/// 不会产生假进度；bridge/UI 仍可用 wall_ms 在相邻锚点间插值。
 const POS_ANCHOR_INTERVAL: Duration = Duration::from_secs(3);
 const IDLE_PAUSE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 淡入淡出:消除切歌/暂停的硬切爆音。起播淡入走 FadeIn 源适配器(采样级),
-/// 收尾淡出走音量斜坡(旧曲已在 sink 里,只能从外面拉音量)。
+/// 淡入淡出走 sink 音量斜坡(音频线程里小步执行),不给解码源套逐样本 FadeIn。
 const FADE_IN: Duration = Duration::from_millis(300);
 const FADE_OUT: Duration = Duration::from_millis(200);
 const FADE_STEPS: u32 = 20;
@@ -122,6 +113,7 @@ struct AudioState {
     sink: Option<rodio::Player>,
     generation: u64,
     last_anchor: std::time::Instant,
+    last_anchor_pos: f64,
     paused_since: Option<std::time::Instant>,
     volume: f32,
 }
@@ -133,14 +125,14 @@ impl AudioState {
             sink: None,
             generation: 0,
             last_anchor: std::time::Instant::now(),
+            last_anchor_pos: 0.0,
             paused_since: None,
             volume: 1.0,
         }
     }
 }
 
-/// 音量斜坡。在音频线程内小步阻塞,总时长 ≤ FADE_OUT;后续命令最多晚这么点处理,
-/// 听感无感知。
+/// 音量斜坡:音频线程内小步阻塞,后续命令最多晚总时长这么点。
 fn fade(sink: &rodio::Player, from: f32, to: f32, dur: Duration) {
     for i in 1..=FADE_STEPS {
         let t = i as f32 / FADE_STEPS as f32;
@@ -150,18 +142,15 @@ fn fade(sink: &rodio::Player, from: f32, to: f32, dur: Duration) {
 }
 
 fn fade_out_playing(sink: &Option<rodio::Player>, volume: f32) {
-    if let Some(s) = sink {
-        if !s.empty() && !s.is_paused() {
-            fade(s, volume, 0.0, FADE_OUT);
-        }
-    }
+    let Some(s) = sink.as_ref().filter(|s| !s.empty() && !s.is_paused()) else {
+        return;
+    };
+    fade(s, volume, 0.0, FADE_OUT);
 }
 
-/// 设备缓冲帧数:48 kHz 下约 170 ms(rodio 默认约 50 ms)。音乐播放不在乎这点延迟,
-/// 换来的是音频回调频率降到约 1/3 —— 唤醒更少、更不怕被游戏抢 CPU 时断音。
+/// 设备缓冲:48kHz 约 170ms(rodio 默认约 50ms),回调唤醒降到约 1/3。
 const DEVICE_BUFFER_FRAMES: u32 = 8192;
 
-/// 先按大缓冲开默认设备;设备不接受该缓冲大小时退回 rodio 的默认打开流程。
 fn open_device() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
     rodio::DeviceSinkBuilder::from_default_device()
         .map(|b| {
@@ -172,9 +161,7 @@ fn open_device() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
         .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
 }
 
-/// 音频流错误回调。快进跨出已缓冲窗口时解码要等网络按 Range 取数,回调会欠载一下 ——
-/// 这是预期内的短暂停顿,不该被 bridge 当成「意外 stderr」告警;其余错误(设备丢失等)
-/// 仍照 rodio 默认行为写 stderr,由 bridge 以固定摘要记录。
+/// 音频流错误回调:快进跨窗口的欠载是预期短暂停顿,不写 stderr;其余照 rodio 默认记录。
 fn stream_error(err: rodio::cpal::StreamError) {
     if !matches!(err, rodio::cpal::StreamError::BufferUnderrun) {
         eprintln!("audio stream error: {err}");
@@ -185,43 +172,38 @@ fn ensure_device(state: &mut AudioState, ev: &AudioEvents) -> bool {
     if state.device_sink.is_some() {
         return true;
     }
-    match open_device() {
-        Ok(mut device_sink) => {
-            device_sink.log_on_drop(false);
-            state.device_sink = Some(device_sink);
-            let _ = ev.send(AudioEv::Log {
-                level: LogLevel::Info,
-                place: "audio",
-                msg: "default audio device opened".into(),
-            });
-            true
-        }
-        Err(_) => {
-            let _ = ev.send(AudioEv::Error {
-                code: ErrorCode::AudioDeviceFailed,
-                message: "open audio device failed".into(),
-            });
-            false
-        }
-    }
+    let Ok(mut device_sink) = open_device() else {
+        let _ = ev.send(AudioEv::Error {
+            code: ErrorCode::AudioDeviceFailed,
+            message: "open audio device failed".into(),
+        });
+        return false;
+    };
+    device_sink.log_on_drop(false);
+    state.device_sink = Some(device_sink);
+    let _ = ev.send(AudioEv::Log {
+        level: LogLevel::Info,
+        place: "audio",
+        msg: "default audio device opened".into(),
+    });
+    true
 }
 
 fn notify_finished(
     done_once: &AtomicBool,
-    cmd_tx: &mpsc::Sender<AudioCmd>,
+    tx: &mpsc::Sender<AudioCmd>,
     generation: u64,
     failure: Option<&'static str>,
 ) {
     if !done_once.swap(true, Ordering::Relaxed) {
-        let _ = cmd_tx.send(AudioCmd::Finished {
+        let _ = tx.send(AudioCmd::Finished {
             generation,
             failure,
         });
     }
 }
 
-/// 流支持 Range 且知道总长时声明可随机访问:否则 symphonia 只允许向前 seek,
-/// 往回跳(连按快进时 UI 按略旧的进度算目标、落在当前位置之前)报 RandomAccessNotSupported。
+/// 知道总长时声明可随机访问,否则往回 seek 会报 RandomAccessNotSupported。
 pub(crate) fn build_decoder(
     stream: HttpRangeReader,
 ) -> Result<rodio::Decoder<HttpRangeReader>, rodio::decoder::DecoderError> {
@@ -282,24 +264,24 @@ fn attach_decoder(
             .expect("device sink initialized")
             .mixer(),
     );
-    let anchor_tx = cmd_tx.clone();
-    let source = decoder
-        .fade_in(FADE_IN)
-        .periodic_access(POS_ANCHOR_INTERVAL, move |_| {
-            let _ = anchor_tx.send(AudioCmd::Anchor { generation });
-        });
     let done_tx = cmd_tx.clone();
     let done_once = AtomicBool::new(false);
-    sink.set_volume(state.volume);
-    sink.append(source);
+    // 解码器裸 append:不套 FadeIn/PeriodicAccess(整曲逐样本都在链上),淡入走音量斜坡、锚点走超时。
+    sink.set_volume(0.0);
+    sink.append(decoder);
     sink.append(rodio::source::EmptyCallback::new(Box::new(move || {
         notify_finished(&done_once, &done_tx, generation, probe.failure());
     })));
     state.sink = Some(sink);
     state.generation = generation;
     state.last_anchor = std::time::Instant::now();
+    state.last_anchor_pos = 0.0;
     state.paused_since = None;
     let _ = ev.send(AudioEv::Playing { pos: 0.0 });
+    // 起播淡入(≤FADE_IN,与 resume 同做法);seek 不重播,与原 FadeIn 的 factor=1 一致。
+    if let Some(sink) = &state.sink {
+        fade(sink, 0.0, state.volume, FADE_IN);
+    }
 }
 
 fn pause(state: &mut AudioState, ev: &AudioEvents) {
@@ -310,9 +292,9 @@ fn pause(state: &mut AudioState, ev: &AudioEvents) {
         sink.pause();
         sink.set_volume(state.volume);
         state.paused_since = Some(std::time::Instant::now());
-        let _ = ev.send(AudioEv::Paused {
-            pos: sink.get_pos().as_secs_f64(),
-        });
+        let pos = sink.get_pos().as_secs_f64();
+        state.last_anchor_pos = pos;
+        let _ = ev.send(AudioEv::Paused { pos });
     }
 }
 
@@ -323,9 +305,9 @@ fn resume(state: &mut AudioState, ev: &AudioEvents) {
         fade(sink, 0.0, state.volume, FADE_OUT);
         state.last_anchor = std::time::Instant::now();
         state.paused_since = None;
-        let _ = ev.send(AudioEv::Playing {
-            pos: sink.get_pos().as_secs_f64(),
-        });
+        let pos = sink.get_pos().as_secs_f64();
+        state.last_anchor_pos = pos;
+        let _ = ev.send(AudioEv::Playing { pos });
     }
 }
 
@@ -337,8 +319,7 @@ fn set_volume(state: &mut AudioState, value: f32, ev: &AudioEvents) {
     let _ = ev.send(AudioEv::Volume { val: state.volume });
 }
 
-/// seek 后无论成败都按当前播放态回报位置:bridge 只从 playing / paused 更新进度,
-/// 暂停中 seek 若不回报,get_playback 会停在旧位置直到恢复播放。
+/// seek 后无论成败都按当前播放态回报落点(暂停中也要,否则进度停在旧位置)。
 fn seek(state: &mut AudioState, sec: f64, ev: &AudioEvents) {
     let Some(sink) = &state.sink else {
         return;
@@ -359,10 +340,11 @@ fn seek(state: &mut AudioState, sec: f64, ev: &AudioEvents) {
             before
         }
     };
+    state.last_anchor = std::time::Instant::now();
+    state.last_anchor_pos = pos;
     if sink.is_paused() {
         let _ = ev.send(AudioEv::Paused { pos });
     } else {
-        state.last_anchor = std::time::Instant::now();
         let _ = ev.send(AudioEv::Playing { pos });
     }
 }
@@ -372,13 +354,14 @@ fn stop(state: &mut AudioState) {
     state.sink = None;
     state.device_sink = None;
     state.paused_since = None;
+    crate::protocol::release_free_memory(); // sink 已 drop:命令线程归还空闲页,不进音频回调
 }
 
 fn unload_idle_sink(state: &mut AudioState, ev: &AudioEvents) {
     let pos = state
         .sink
         .as_ref()
-        .map_or(0.0, |sink| sink.get_pos().as_secs_f64());
+        .map_or(0.0, |s| s.get_pos().as_secs_f64());
     stop(state);
     let _ = ev.send(AudioEv::Unloaded { pos });
 }
@@ -394,6 +377,7 @@ fn finish_stream(
     }
     state.sink = None;
     state.paused_since = None;
+    crate::protocol::release_free_memory(); // 本曲已卸下:命令线程归还空闲页
     match failure {
         Some(reason) => {
             let _ = ev.send(AudioEv::Error {
@@ -407,24 +391,36 @@ fn finish_stream(
     }
 }
 
-fn send_anchor(state: &mut AudioState, generation: u64, ev: &AudioEvents) {
-    if state.generation != generation || state.last_anchor.elapsed() < POS_ANCHOR_INTERVAL {
+/// 音频线程的唤醒超时:暂停释放 deadline 与下一次位置锚点谁先到用谁;都没有则阻塞等命令。
+fn wake_timeout(state: &AudioState) -> Option<Duration> {
+    let anchor = state
+        .sink
+        .as_ref()
+        .filter(|s| !s.is_paused())
+        .map(|_| POS_ANCHOR_INTERVAL.saturating_sub(state.last_anchor.elapsed()));
+    match (idle_timeout(state), anchor) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// 位置锚点:位置比上次回报真的前进才发 playing(停摆/暂停不产假进度,与原 PeriodicAccess 同一语义);
+/// 无论是否发出都刷新节拍,停摆时音频线程每 interval 至多醒一次。只对当前 sink 发。
+fn emit_anchor(state: &mut AudioState, ev: &AudioEvents) {
+    state.last_anchor = std::time::Instant::now();
+    let Some(sink) = &state.sink else { return };
+    let pos = sink.get_pos().as_secs_f64();
+    if sink.is_paused() || pos == state.last_anchor_pos {
         return;
     }
-    if let Some(sink) = &state.sink {
-        if !sink.is_paused() {
-            state.last_anchor = std::time::Instant::now();
-            let _ = ev.send(AudioEv::Playing {
-                pos: sink.get_pos().as_secs_f64(),
-            });
-        }
-    }
+    state.last_anchor_pos = pos;
+    let _ = ev.send(AudioEv::Playing { pos });
 }
 
 fn idle_timeout(state: &AudioState) -> Option<Duration> {
     state
         .paused_since
-        .map(|paused| IDLE_PAUSE_TIMEOUT.saturating_sub(paused.elapsed()))
+        .map(|p| IDLE_PAUSE_TIMEOUT.saturating_sub(p.elapsed()))
 }
 
 fn handle_command(
@@ -450,12 +446,10 @@ fn handle_command(
             generation,
             failure,
         } => finish_stream(state, generation, failure, ev),
-        AudioCmd::Anchor { generation } => send_anchor(state, generation, ev),
     }
 }
 
-/// Dedicated audio owner. It blocks on commands while active; source callbacks report completion
-/// and position anchors. The only timeout is the one-shot 30s paused-sink release.
+/// Dedicated audio owner: blocks on commands; EmptyCallback reports completion, anchors on wake timeouts.
 pub(crate) fn audio_thread(
     rx: mpsc::Receiver<AudioCmd>,
     cmd_tx: mpsc::Sender<AudioCmd>,
@@ -465,10 +459,16 @@ pub(crate) fn audio_thread(
     let ev = AudioEvents::new(tx, Arc::clone(&loads));
     let mut state = AudioState::new();
     loop {
-        match idle_timeout(&state) {
+        match wake_timeout(&state) {
             Some(timeout) => match rx.recv_timeout(timeout) {
                 Ok(cmd) => handle_current_command(&mut state, cmd, &cmd_tx, &ev, &loads),
-                Err(mpsc::RecvTimeoutError::Timeout) => unload_idle_sink(&mut state, &ev),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if idle_timeout(&state) == Some(Duration::ZERO) {
+                        unload_idle_sink(&mut state, &ev);
+                    } else {
+                        emit_anchor(&mut state, &ev);
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
             None => match rx.recv() {

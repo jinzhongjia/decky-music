@@ -1,11 +1,11 @@
-"""provider 进程没了之后,浏览类命令要能就地把它拉起来再重试一次。
+"""backend 没了之后,浏览类命令要能就地把它拉起来再重试一次。
 
-真机复现:kill 掉 provider 后,search_songs 之类每次都立刻返回 timeout —— 因为
-Conn.request 在 writer 为 None 时短路,而 _list_cmd 自己不经 _ensure_provider。
+真机复现:kill 掉 backend 后,search_songs 之类每次都立刻返回 timeout —— 因为
+Channel.request 在 writer 为 None 时短路,而 _list_cmd 自己不经 _ensure_provider。
 用户要退出去重开 QAM / 页面(那时才有 get_provider)才能恢复,现象像"插件坏了"。
 
-这里钉住三件事:通道断了要重开并重试;上游错误不许触发重开(免得无版权的歌把
-provider 反复重启);没选 provider 时不许重开。
+这里钉住三件事:provider 通道断了要重开并重试;上游错误不许触发重开(免得无版权的
+歌把 backend 反复重启);没选 provider 时不许重开。
 
 decky 是 Decky 运行时注入的模块,测试里打桩。
 运行:python -m unittest tests.test_provider_respawn_on_browse

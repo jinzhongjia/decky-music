@@ -89,7 +89,7 @@ impl Loads {
                     };
                     let _ = out.send(protocol::log_json(LogLevel::Info, "load", message));
                     current.active = Some(stream.control());
-                    super::socket::send(
+                    super::serve::send(
                         &cmd,
                         AudioCmd::Load {
                             stream: Box::new(stream),

@@ -12,7 +12,3 @@ pub(crate) fn checked_seek(base: u64, offset: i64) -> io::Result<u64> {
     base.checked_add_signed(offset)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))
 }
-
-pub(crate) fn arg(flag: &str) -> Option<String> {
-    std::env::args().skip_while(|a| a != flag).nth(1)
-}

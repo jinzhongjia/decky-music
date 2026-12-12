@@ -3,13 +3,9 @@ name = "player"
 version = "1.1.8"
 edition = "2021"
 
-[[bin]]
-name = "player"
-path = "src/main.rs"
-
 [dependencies]
 # 拉流:纯 Rust TLS;异步 HTTP producer 向有界缓冲供数,供 rodio 同步 Read/Seek。
-# TLS 用 ring(与 provider 同一套,不带 aws-lc 的大块代码与静态表),启动时在 main 里装为默认 provider。
+# TLS 用 ring(与 provider 同一套,不带 aws-lc 的大块代码与静态表),建 client 前装为默认 provider。
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # 解码 + 输出:内置 symphonia 解码 + cpal 输出;动态链 libasound

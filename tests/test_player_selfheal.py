@@ -1,13 +1,12 @@
-"""player 崩了要能自己回来,音量要跟持久化值对上 —— 两条真机踩到的。
+"""backend 崩了要能自己回来,音量要跟持久化值对上 —— 两条真机踩到的。
 
-1. player 单独崩掉(不是 bridge 挂)时,原先没有任何重启路径:provider 有
-   `_ensure_provider` 在每条命令前兜,player 只在 `_main` spawn 一次。加上
-   playback 的 `_loaded` 停在 True(它假设"bridge 与 player 同生共死"),之后每次
-   resume 都只是朝一个不存在的进程发命令 —— 表现为"按播放键永远没反应",只能重启
-   plugin_loader。
-2. bridge 只在用户拖音量 / clear_data 时下发 volume,启动路径从不发,而 player 自己
-   默认满音量。于是重启后 UI 滑块显示持久化值(如 0.4)、实际却在 100% 出声,
-   MPRIS 的 Volume 属性也跟着偏。
+1. backend 崩掉(不是 bridge 挂)时必须有重启路径:两通道的 on_missing 都汇到
+   `_ensure_backend`。加上 playback 的 `_loaded` 停在 True(它假设"bridge 与
+   backend 同生共死"),之后每次 resume 都只是朝一个不存在的进程发命令 ——
+   表现为"按播放键永远没反应",只能重启 plugin_loader。
+2. bridge 只在用户拖音量 / clear_data 时下发 volume,启动路径从不发,而 backend 的
+   player 组件自己默认满音量。于是重启后 UI 滑块显示持久化值(如 0.4)、实际却在
+   100% 出声,MPRIS 的 Volume 属性也跟着偏。
 
 运行:python -m unittest tests.test_player_selfheal
 """
@@ -56,15 +55,15 @@ class _LiveProc:
 
 
 class _PlayerConn:
-    """够 _sync_player_volume / _ensure_player 用的 player 连接替身。"""
+    """够 _sync_player_volume / _ensure_backend 用的 player 通道替身。"""
 
     def __init__(self, connect=True):
-        self.path = "/tmp/player.sock"
+        self.path = "/tmp/backend.sock"
         self.connected = asyncio.Event()
         if connect:
             self.connected.set()
         self.sent = []
-        self.on_missing = self.on_lost = None
+        self.on_missing = None
 
     async def request(self, cmd, args=None, *, is_current=None):
         self.sent.append((cmd, args))
@@ -73,9 +72,13 @@ class _PlayerConn:
 
 def _bridge(volume=0.4, connect=True):
     b = Bridge()
-    b.player = _PlayerConn(connect=connect)
-    b.player_proc = None
-    b.player_lock = asyncio.Lock()
+    b.backend = Conn()
+    b.player = _PlayerConn(connect=connect)  # 音量同步的落点替身(记录 sent)
+    b.provider = b.backend.provider
+    b.backend_proc = None
+    b.backend_lock = asyncio.Lock()
+    b.provider_lock = asyncio.Lock()
+    b.provider_error = None
     b.player_failed = False
     b.settings = {"volume": volume}
     return b
@@ -115,11 +118,12 @@ class TestVolumeSyncOnSpawn(unittest.TestCase):
         self.assertEqual(b.player.sent, [])
 
 
-class TestEnsurePlayer(unittest.TestCase):
+class TestEnsureBackend(unittest.TestCase):
     def test_alive_and_connected_is_idempotent(self):
-        """并发命令会连着调,不能每次都重开一个。"""
+        """并发命令会连着调,不能每次都重开一个,也不重发音量同步。"""
         b = _bridge()
-        b.player_proc = _LiveProc()
+        b.backend_proc = _LiveProc()
+        b.backend.connected.set()
         spawned = []
 
         async def spy(*a, **k):
@@ -128,26 +132,34 @@ class TestEnsurePlayer(unittest.TestCase):
 
         saved, child_process.spawn = child_process.spawn, spy
         try:
-            asyncio.run(b._ensure_player())
+            asyncio.run(b._ensure_backend())
         finally:
             child_process.spawn = saved
         self.assertEqual(spawned, [])
+        self.assertEqual(b.player.sent, [])
 
-    def test_dead_player_is_respawned(self):
+    def test_dead_backend_is_respawned_via_player_missing(self):
         b = _bridge()
-        b.player_proc = None  # 崩了
+        b.backend_proc = None  # 崩了
 
         async def spy(*_a, **_k):
-            b.player.connected.set()  # 真 player spawn 后会连入 UDS
+            b.backend.connected.set()  # 真 backend spawn 后会连入 UDS
             return _LiveProc()
 
         saved_spawn, child_process.spawn = child_process.spawn, spy
         saved_bin, child_process.BIN = child_process.BIN, lambda n: "/tmp/" + n
+
+        async def run():
+            try:
+                await b._player_missing()
+            finally:
+                await b.backend.close()
+
         try:
-            asyncio.run(b._ensure_player())
+            asyncio.run(run())
         finally:
             child_process.spawn, child_process.BIN = saved_spawn, saved_bin
-        self.assertIsNotNone(b.player_proc)
+        self.assertIsNotNone(b.backend_proc)
         # 重开之后音量必须重新同步:新进程又是默认满音量
         self.assertEqual(b.player.sent, [("volume", {"val": 0.4})])
 
@@ -155,45 +167,94 @@ class TestEnsurePlayer(unittest.TestCase):
         """_sync_player_volume 走 player.request,而 request 的 on_missing 就是本方法。
         锁内同步 = 自己等自己(asyncio.Lock 不可重入),必须在锁外做。"""
         b = _bridge()
-        b.player.on_missing = b._ensure_player  # 真实装配下的回环
-        b.player_proc = None
+        b.player.on_missing = b._ensure_backend  # 真实装配下的回环
+        b.backend_proc = None
 
         async def spy(*_a, **_k):
-            b.player.connected.set()
+            b.backend.connected.set()
             return _LiveProc()
 
         saved_spawn, child_process.spawn = child_process.spawn, spy
         saved_bin, child_process.BIN = child_process.BIN, lambda n: "/tmp/" + n
+
+        async def run():
+            try:
+                await asyncio.wait_for(b._ensure_backend(), 2)  # 死锁则超时
+            finally:
+                await b.backend.close()
+
         try:
-            asyncio.run(asyncio.wait_for(b._ensure_player(), 2))  # 死锁则超时
+            asyncio.run(run())
         finally:
             child_process.spawn, child_process.BIN = saved_spawn, saved_bin
+
+    def _run_ensure_capturing_warns(self, b):
+        """跑一次 _ensure_backend 并返回其中 "backend gone" warn 的条数。"""
+        messages = []
+
+        def capture(*args):
+            messages.append(args)
+
+        async def spy(*_a, **_k):
+            b.backend.connected.set()  # 真 backend spawn 后会连入 UDS
+            return _LiveProc()
+
+        saved_spawn, child_process.spawn = child_process.spawn, spy
+        saved_bin, child_process.BIN = child_process.BIN, lambda n: "/tmp/" + n
+        saved_log, supervision.log = supervision.log, capture
+
+        async def run():
+            try:
+                await b._ensure_backend()
+            finally:
+                await b.backend.close()
+
+        try:
+            asyncio.run(run())
+        finally:
+            child_process.spawn, child_process.BIN = saved_spawn, saved_bin
+            supervision.log = saved_log
+        return [
+            m for m in messages if m[-2] == "warn" and m[-1] == "backend gone, respawning"
+        ]
+
+    def test_first_spawn_does_not_warn_backend_gone(self):
+        """启动时的首次拉起不是"进程没了",不该记 respawning —— 那句有误导性。"""
+        b = _bridge()
+        b.backend_proc = None  # 从未起过:Bridge.start() 的 _main 路径
+        self.assertEqual(self._run_ensure_capturing_warns(b), [])
+
+    def test_respawn_after_loss_warns_backend_gone(self):
+        """真丢过一个进程才报:已有进程但断连时重拉,仍记一条 warn。"""
+        b = _bridge()
+        b.backend_proc = _LiveProc()  # 起过、此刻断连(connected 未置位)
+        self.assertEqual(len(self._run_ensure_capturing_warns(b)), 1)
 
 
 class TestConnMissingHook(unittest.TestCase):
     def test_request_pulls_child_up_before_giving_up(self):
         """writer 为空时先给一次拉起机会,而不是直接返回 timeout。"""
-        c = Conn("player")
+        c = Conn()
         calls = []
 
         async def pull():
             calls.append(1)  # 拉起后仍连不上:request 照旧返回 timeout,不能卡住
 
-        c.on_missing = pull
-        r = asyncio.run(c.request("pause"))
+        c.player.on_missing = pull
+        r = asyncio.run(c.player.request("pause"))
         self.assertEqual(calls, [1])
         self.assertFalse(r.ok)
         self.assertEqual(r.error.code, "timeout")
 
     def test_no_hook_keeps_old_behaviour(self):
-        """provider 不装 on_missing(它走 _ensure_provider),行为必须原样。"""
-        c = Conn("provider")
-        r = asyncio.run(c.request("search_hot"))
+        """通道不装 on_missing 时,行为必须原样(provider 通道走 _ensure_provider)。"""
+        c = Conn()
+        r = asyncio.run(c.provider.request("search_hot"))
         self.assertFalse(r.ok)
         self.assertEqual(r.error.code, "timeout")
 
-    def test_disconnect_notifies_on_lost(self):
-        c = Conn("player")
+    def test_disconnect_notifies_connection_on_lost_once(self):
+        c = Conn()
         seen = []
         c.on_lost = lambda: seen.append(1)
         c.disconnect()
@@ -230,10 +291,11 @@ class TestPlaybackPlayerGone(unittest.TestCase):
 
 
 class TestBridgePlayerLostNotification(unittest.TestCase):
-    def test_forwards_paused_event_to_ui(self):
+    def test_forwards_paused_event_to_ui_and_invalidates_selection(self):
         b = _bridge()
         event = {"ev": "player", "type": "paused", "data": {"pos": 87.5}}
         b.playback = types.SimpleNamespace(player_gone=lambda: event)
+        b.selection = object()
         tasks = []
         b._track_task = tasks.append
         emitted = []
@@ -244,13 +306,14 @@ class TestBridgePlayerLostNotification(unittest.TestCase):
         old_emit = decky.emit
         decky.emit = emit
         try:
-            b._player_connection_lost()
+            b._backend_connection_lost()
             self.assertEqual(len(tasks), 1)
             asyncio.run(tasks[0])
         finally:
             decky.emit = old_emit
 
         self.assertEqual(emitted, [("player", event)])
+        self.assertIsNone(b.selection)  # 跨旧连接的在途流程必须作废
 
 
 class TestUnloadDetachesHooks(unittest.TestCase):
@@ -259,20 +322,21 @@ class TestUnloadDetachesHooks(unittest.TestCase):
         b = _bridge()
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        b.player = Conn("player")
-        b.provider = Conn("provider")
-        for conn in (b.player, b.provider):
-            conn.path = os.path.join(directory.name, f"{conn.name}.sock")
+        b.backend.path = os.path.join(directory.name, "backend.sock")
+        b.player = b.backend.player
+        b.provider = b.backend.provider
         callbacks = []
-        b.player.on_lost = lambda: callbacks.append("unexpected loss")
+        b.backend.on_lost = lambda: callbacks.append("unexpected loss")
 
         async def missing():
             callbacks.append("unexpected respawn")
 
         b.player.on_missing = missing
-        b.provider_proc = None
+        b.provider.on_missing = missing
+        b.backend_proc = None
         asyncio.run(b.unload())
         self.assertEqual(callbacks, [])
+        self.assertIsNone(b.backend_proc)
 
 
 class TestVolumePersistence(unittest.TestCase):
@@ -300,10 +364,10 @@ class TestUnloadBackgroundTasks(unittest.TestCase):
         b = _bridge()
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        b.provider = Conn("provider")
-        b.provider.path = os.path.join(directory.name, "provider.sock")
-        b.player.close = _emit
-        b.provider_proc = None
+        b.backend.path = os.path.join(directory.name, "backend.sock")
+        b.player = b.backend.player
+        b.provider = b.backend.provider
+        b.backend_proc = None
         cancelled = asyncio.Event()
         original = music_settings.save_settings
         music_settings.save_settings = lambda _data: None

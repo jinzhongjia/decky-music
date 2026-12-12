@@ -1,10 +1,11 @@
-//! bridge ↔ child 协议 v1 的 Rust 侧实现,player 与 provider 共用。
-//! wire 格式见 issue #31:request{id,cmd,args} / response{id,ok,data|error} /
-//! event{ev,type,data} / log{ev:"log",level,where,msg}。
+//! bridge ↔ backend 协议的 Rust 侧实现,player 与 provider 组件共用。
+//! wire 格式见 issue #31:request{id,target,cmd,args} / response{id,ok,data|error} /
+//! event{ev,type,data} / log{ev:"log",src?,level,where,msg}。
 //!
 //! 各二进制自己的命令 args struct 留在各自的 `protocol` 模块里(它把本 crate 整个再导出),
 //! 业务代码照旧写 `protocol::ok(...)` / `protocol::ErrorCode::X`,不碰裸 JSON。
 
+use std::cell::Cell;
 use std::error::Error;
 use std::{fmt, io};
 
@@ -88,14 +89,56 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(
         .map_err(|_| FrameReadError::InvalidUtf8)
 }
 
-/// 把当前进程降到 `niceness`(正数 = 更低优先级),让游戏在 CPU 争用时先跑。
-/// Linux 的 setpriority 只作用于调用线程,之后创建的线程继承它,所以须在 main 开头、
-/// 建运行时 / 起任何线程之前调用。失败(如已被外部调得更低)静默忽略,不影响功能。
+/// 把调用线程降到 `niceness`(正数 = 更低优先级),让游戏在 CPU 争用时先跑。
+/// backend 里每个组件跑在自己的 OS 线程上:须在该线程起点、建运行时之前调用,
+/// 只影响调用线程本身(其后该线程创建的子线程继承)。失败静默忽略,不影响功能。
 pub fn lower_priority(niceness: i32) {
-    // SAFETY: setpriority 只读参数、不涉及内存;who = 0 表示调用者自身。
+    // SAFETY: setpriority 只读参数、不涉及内存。
+    // Linux:who = gettid() 只作用于调用线程;其它平台 who = 0 表示调用者自身。
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, niceness);
+    }
+    #[cfg(not(target_os = "linux"))]
     unsafe {
         libc::setpriority(libc::PRIO_PROCESS, 0, niceness);
     }
+}
+
+/// 对当前进程禁用透明大页(THP)合并,须在进程做任何可观分配之前调用一次。
+/// SteamOS 上 THP=always 时 khugepaged 会把稀疏堆里 malloc_trim 还回的空洞折叠成大页,
+/// 使已归还的内存重新占用 RSS;禁用后归还的页不再被折叠回来。仅 Linux 生效,失败忽略。
+pub fn disable_huge_pages() {
+    // SAFETY: prctl 只接收标量参数、不涉及指针;失败(老内核无此选项等)静默忽略。
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
+/// 把堆顶的空闲页还给操作系统(glibc `malloc_trim(0)`):大块临时分配(如一整批歌曲
+/// 元数据)释放后 glibc 常把页留在 arena 里,RSS 不降;这里在重活告一段落后主动归还。
+/// 只在 linux+gnu 生效,其它平台为 no-op。调用方须避开热路径与音频回调。
+pub fn release_free_memory() {
+    // SAFETY: malloc_trim 只接收一个 pad 参数、不涉及指针,线程安全。
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+thread_local! {
+    /// 调用线程的日志来源标签("player" / "provider");未设置时 log_json 省略 src。
+    static LOG_SOURCE: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// 设置调用线程的日志来源,在组件线程起点调用一次。
+pub fn set_log_source(source: &'static str) {
+    LOG_SOURCE.with(|s| s.set(Some(source)));
+}
+
+fn log_source() -> Option<&'static str> {
+    LOG_SOURCE.with(|s| s.get())
 }
 
 /// 稳定错误码(两端并集)。序列化即 wire 上的 error.code,前端据此 i18n。
@@ -134,11 +177,14 @@ pub enum LogLevel {
     Error,
 }
 
-/// bridge → child 请求。args 先收成 Value,再由各命令 parse_args 解成对应 struct。
-/// `provider`:统一 provider 进程按它路由到 qq / ncm 后端;player 不用,缺省为 None。
+/// bridge → backend 请求。args 先收成 Value,再由各命令 parse_args 解成对应 struct。
+/// `target`:backend 按它分发到 player / provider 组件;缺失或未知一律 invalid_request。
+/// `provider`:仅 target=provider 时带,由 provider 组件按它路由到 qq / ncm 后端。
 #[derive(Debug, Deserialize)]
 pub struct Request {
     pub id: u64,
+    #[serde(default)]
+    pub target: Option<String>,
     pub cmd: String,
     #[serde(default)]
     pub args: serde_json::Value,
@@ -233,8 +279,13 @@ pub fn provider_event<T: Serialize>(provider: &str, ev: &str, typ: &str, data: T
 
 /// 一条日志事件的 NDJSON(独立顶层格式)。见 AGENTS.md「Logging rules」。
 /// place 是短标签(如 "load")。日志一律英文、不含密钥/URL/cookie。
+/// 调用线程设过日志来源(set_log_source)时带 src,未设置时省略。
 pub fn log_json(level: LogLevel, place: &str, msg: &str) -> String {
-    json!({ "ev": "log", "level": level, "where": place, "msg": msg }).to_string()
+    match log_source() {
+        Some(src) => json!({ "ev": "log", "src": src, "level": level, "where": place, "msg": msg })
+            .to_string(),
+        None => json!({ "ev": "log", "level": level, "where": place, "msg": msg }).to_string(),
+    }
 }
 
 // 序列化兜底:极端情况下也回一条合法 internal_error(几乎不会触发)
@@ -253,6 +304,16 @@ mod tests {
     #[derive(Debug, Deserialize)]
     struct LoadArgs {
         url: String,
+    }
+
+    #[test]
+    fn release_free_memory_is_safe_noop_or_trim() {
+        release_free_memory();
+    }
+
+    #[test]
+    fn disable_huge_pages_is_safe_to_call() {
+        disable_huge_pages();
     }
 
     #[test]
@@ -290,6 +351,20 @@ mod tests {
         assert_eq!(r.provider.as_deref(), Some("qq"));
         let r = parse_request(r#"{"id":1,"cmd":"load","args":{}}"#).unwrap();
         assert!(r.provider.is_none());
+    }
+
+    #[test]
+    fn parse_request_reads_optional_target() {
+        let r = parse_request(r#"{"id":1,"target":"player","cmd":"load","args":{}}"#).unwrap();
+        assert_eq!(r.target.as_deref(), Some("player"));
+        let r = parse_request(
+            r#"{"id":2,"target":"provider","provider":"ncm","cmd":"lyric","args":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(r.target.as_deref(), Some("provider"));
+        assert_eq!(r.provider.as_deref(), Some("ncm"));
+        let r = parse_request(r#"{"id":3,"cmd":"load","args":{}}"#).unwrap();
+        assert!(r.target.is_none());
     }
 
     #[test]
@@ -348,6 +423,19 @@ mod tests {
         assert_eq!(
             v,
             json!({"ev":"log","level":"warn","where":"a\"b","msg":"m\nsg"})
+        );
+    }
+
+    #[test]
+    fn log_json_includes_src_only_after_set_log_source() {
+        // 本测试在独立线程运行:设来源前该线程的标签为空。
+        let v: Value = serde_json::from_str(&log_json(LogLevel::Info, "load", "opened")).unwrap();
+        assert!(v.get("src").is_none());
+        set_log_source("player");
+        let v: Value = serde_json::from_str(&log_json(LogLevel::Info, "load", "opened")).unwrap();
+        assert_eq!(
+            v,
+            json!({"ev":"log","src":"player","level":"info","where":"load","msg":"opened"})
         );
     }
 

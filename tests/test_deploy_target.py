@@ -24,7 +24,7 @@ SPEC.loader.exec_module(deploy)
 class TestDeployTarget(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.plugins = self.root / "home" / "alex" / "homebrew" / "plugins"
         self.plugins.mkdir(parents=True)
         self.properties = {
@@ -136,8 +136,7 @@ class TestDeployTarget(unittest.TestCase):
             bundle.writestr("Decky Music/dist/index.js", "new frontend")
             if unsafe:
                 bundle.writestr("Decky Music/../../outside", "danger")
-        (upload / "player").write_bytes(b"new player")
-        (upload / "provider").write_bytes(b"new provider")
+        (upload / "backend").write_bytes(b"new backend")
         existing = self.plugins / "Decky Music"
         existing.mkdir()
         (existing / "old").write_text("keep unless installation succeeds")
@@ -152,9 +151,8 @@ class TestDeployTarget(unittest.TestCase):
         self.assertEqual((existing / "dist/index.js").read_text(), "new frontend")
         self.assertFalse((existing / "old").exists())
         self.assertTrue((existing / "dev_mode").is_file())
-        self.assertTrue(os.access(existing / "bin/player", os.X_OK))
-        self.assertTrue(os.access(existing / "bin/provider", os.X_OK))
-        self.assertEqual((existing / "bin/provider").read_bytes(), b"new provider")
+        self.assertTrue(os.access(existing / "bin/backend", os.X_OK))
+        self.assertEqual((existing / "bin/backend").read_bytes(), b"new backend")
         self.assertTrue(other.is_dir())
         run.assert_called_once_with(["systemctl", "restart", "plugin_loader.service"], check=True)
 
@@ -259,8 +257,8 @@ class TestDeployTarget(unittest.TestCase):
             deploy.install_remote("Decky Music", None, str(self.plugins), str(upload))
         code = (
             "from pathlib import Path; import sys; p=Path(sys.argv[1]); "
-            "(p/'bin/provider').rename(p/'bin/provider.old'); "
-            "(p/'bin/provider').mkdir(); "
+            "(p/'bin/backend').rename(p/'bin/backend.old'); "
+            "(p/'bin/backend').mkdir(); "
             "(p/'py_modules/__pycache__').mkdir(); "
             "(p/'py_modules/__pycache__/bridge.pyc').write_bytes(b'cache')"
         )
@@ -274,7 +272,7 @@ class TestDeployTarget(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((existing / "bin/provider").is_dir())
+        self.assertTrue((existing / "bin/backend").is_dir())
         self.assertEqual((existing / "py_modules/__pycache__/bridge.pyc").read_bytes(), b"cache")
         self.assertEqual(existing.stat().st_uid, 0)
 

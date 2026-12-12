@@ -31,13 +31,13 @@ import ipc
 
 
 class FakeConn(ipc.Conn):
-    """假 Conn:song_url / load / stop 全部成功。"""
+    """假 backend Conn:song_url / load / stop 全部成功(请求方法被覆写)。"""
 
     def __init__(self):
-        super().__init__("provider")
+        super().__init__()
         self.calls = []
 
-    async def request(self, cmd, args=None, *, is_current=None):
+    async def request(self, cmd, args=None, *, is_current=None, provider=None):
         self.calls.append(cmd)
         return types.SimpleNamespace(ok=True, data={"url": "http://x"}, error=None)
 

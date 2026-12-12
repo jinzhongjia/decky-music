@@ -3,6 +3,31 @@ use super::test_support::*;
 use super::*;
 use std::time::Duration as StdDuration;
 
+#[test]
+fn throttle_trim_is_once_per_stream_and_survives_reset() {
+    let mut state = super::buffer::BufferState::new(true, None);
+    assert!(state.take_throttle_trim(), "first throttle entry trims");
+    assert!(
+        !state.take_throttle_trim(),
+        "steady throttling must not re-trim"
+    );
+    state.reset(1024);
+    assert!(
+        !state.take_throttle_trim(),
+        "same-track seek/resume must not re-trim"
+    );
+}
+
+#[test]
+fn fresh_buffer_grows_on_demand() {
+    let state = super::buffer::BufferState::new(true, None);
+    assert_eq!(
+        state.buffer.capacity(),
+        0,
+        "no eager full-capacity reservation"
+    );
+}
+
 fn empty_reader(content_length: Option<u64>) -> HttpRangeReader {
     HttpRangeReader {
         shared: SharedBuffer::new(true, content_length),

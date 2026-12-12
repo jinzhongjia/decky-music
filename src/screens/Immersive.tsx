@@ -12,6 +12,7 @@ import { guard, reportError } from "../errors";
 import { t } from "../i18n";
 import { nextTrack, togglePlay, usePlayer } from "../player/usePlayer";
 import { usePlaybackShortcuts } from "../ui/AppShell";
+import { PlaybackAnchor, livePosMs, progressPct } from "../ui/playbackProgress";
 import { fmtTime, theme } from "../ui/theme";
 import { usePlayingTick } from "../ui/usePlayingTick";
 
@@ -80,10 +81,9 @@ export function RadioPage() {
 
 /** 沉浸播放器主体(填满父容器)。trash=true:X/按钮 = 垃圾桶(NCM FM);否则 = 下一首。 */
 export function Immersive({ title, trash }: { title: string; trash: boolean }) {
-  const { current, playing, posSec, wallMs, queueMode } = usePlayer();
+  const { current, playing, posSec, wallMs, scrubTarget, queueMode } = usePlayer();
   const [liked, setLiked] = useState(false); // 会话级真实红心态(bridge like_state)
-  // 同 NowPlaying:播放时定时刷新进度,窗口失焦跳过(见 usePlayingTick)
-  const tickRef = usePlayingTick<HTMLDivElement>(playing, 500);
+  // 根组件不挂进度定时器(见NowPlaying):进度显示自己住在 ProgressLeaf 里 1s 一拍。
 
   // 换曲/重进:拉当前曲红心态点亮(bridge 持有红心集合,启动 / 登录 / 切源后从服务器补种)
   useEffect(() => {
@@ -115,12 +115,10 @@ export function Immersive({ title, trash }: { title: string; trash: boolean }) {
   }
 
   const dur = current.duration || 0;
-  const pos = Math.min(playing ? posSec + (Date.now() - wallMs) / 1000 : posSec, dur || Infinity);
-  const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+  const anchor: PlaybackAnchor = { playing, posSec, wallMs, scrubTarget };
 
   return (
     <Focusable
-      ref={tickRef as never}
       onOptionsButton={like}
       onOptionsActionDescription={liked ? t("unlike") : t("like")}
       onSecondaryButton={forward}
@@ -152,23 +150,7 @@ export function Immersive({ title, trash }: { title: string; trash: boolean }) {
         <div style={{ color: theme.text, fontSize: "1.25em", fontWeight: 700 }}>{current.name}</div>
         <div style={{ color: theme.textDim, marginTop: "0.2rem" }}>{current.singer}</div>
       </div>
-      <div style={{ width: "min(60%, 420px)" }}>
-        <div style={{ height: 3, background: "rgba(255,255,255,0.12)", borderRadius: 2 }}>
-          <div
-            style={{ width: `${pct}%`, height: "100%", background: theme.accent, borderRadius: 2 }}
-          />
-        </div>
-        <div
-          style={{
-            color: theme.textDim,
-            fontSize: "0.78em",
-            textAlign: "right",
-            marginTop: "0.2rem",
-          }}
-        >
-          {fmtTime(pos)} / {fmtTime(dur)}
-        </div>
-      </div>
+      <ProgressLeaf anchor={anchor} dur={dur} />
       <Focusable style={{ display: "flex", gap: "0.75rem" }}>
         <OpBtn onClick={like} active={liked} activeColor="#ec4141">
           <FaHeart />
@@ -179,6 +161,36 @@ export function Immersive({ title, trash }: { title: string; trash: boolean }) {
         <OpBtn onClick={forward}>{trash ? <FaTrash /> : <FaStepForward />}</OpBtn>
       </Focusable>
     </Focusable>
+  );
+}
+
+// 进度叶子:1s 一拍自刷(窗口失焦跳过,见 usePlayingTick),根组件不因进度重渲染。
+function ProgressLeaf({ anchor, dur }: { anchor: PlaybackAnchor; dur: number }) {
+  const tickRef = usePlayingTick<HTMLDivElement>(anchor.playing, 1000);
+  const pos = Math.min(livePosMs(anchor) / 1000, dur || Infinity);
+  return (
+    <div ref={tickRef} style={{ width: "min(60%, 420px)" }}>
+      <div style={{ height: 3, background: "rgba(255,255,255,0.12)", borderRadius: 2 }}>
+        <div
+          style={{
+            width: `${progressPct(pos * 1000, dur)}%`,
+            height: "100%",
+            background: theme.accent,
+            borderRadius: 2,
+          }}
+        />
+      </div>
+      <div
+        style={{
+          color: theme.textDim,
+          fontSize: "0.78em",
+          textAlign: "right",
+          marginTop: "0.2rem",
+        }}
+      >
+        {fmtTime(pos)} / {fmtTime(dur)}
+      </div>
+    </div>
   );
 }
 

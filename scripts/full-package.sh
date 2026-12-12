@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the self-contained "full" plugin zip: both binaries (player + provider) bundled in bin/,
+# Build the self-contained "full" plugin zip: the backend binary bundled in bin/,
 # remote_binary stripped from package.json so Decky installs with zero downloads.
 # Consumes the normal zip that `decky plugin build .` already produced.
 # Run from the repo root, AFTER `decky plugin build .` and BEFORE release-cn.sh
@@ -16,7 +16,7 @@ OUT="$PWD/Decky.Music.full.zip"
 work="$(mktemp -d)"
 rm -f "$OUT"
 
-# 1. 下载两个二进制到 work/bin,校验 sha256(URL 钉当前二进制所在 tag)。
+# 1. 下载二进制到 work/bin,校验 sha256(URL 钉当前二进制所在 tag)。
 mkdir -p "$work/bin"
 while IFS=$'\t' read -r bname url want; do
   dest="$work/bin/$bname"
@@ -25,7 +25,7 @@ while IFS=$'\t' read -r bname url want; do
   [ "$got" = "$want" ] || { echo "sha256 mismatch: $bname ($got != $want)"; exit 1; }
   python3 scripts/check-binaries.py "$dest"
 done < <(jq -r '.remote_binary[] | "\(.name)\t\(.url)\t\(.sha256hash)"' package.json)
-chmod +x "$work/bin/player" "$work/bin/provider"
+chmod +x "$work/bin/backend"
 
 # 2. 解普通 zip,删 remote_binary,注入 bin/,重打包。
 unzip -q "$SRC_ZIP" -d "$work/zip"

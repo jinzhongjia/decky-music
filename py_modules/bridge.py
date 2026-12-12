@@ -20,18 +20,22 @@ class Bridge(Supervision, ProviderRPC, PlaybackRPC):
         self._tasks: set[asyncio.Task] = set()
         self._volume_persist_task: asyncio.Task | None = None
         self._provider_change_gen = 0
-        # 当前音源令牌(Selection):统一 provider 进程常驻,切换音源只换令牌、不换进程
+        # 当前音源令牌(Selection):backend 内切换音源只换令牌、不换进程
         self.selection = None
+        self.backend_proc: asyncio.subprocess.Process | None = None
+        self.player_failed = False
+        self.provider_error = None
 
     async def start(self):
         self.settings = music_settings.load_settings()
-        self.provider = Conn("provider")
-        self.player = Conn("player")
-        self.provider_proc: asyncio.subprocess.Process | None = None
+        # 一个物理连接 + 两个通道视图(player/provider)。
+        self.backend = Conn()
+        self.player = self.backend.player
+        self.provider = self.backend.provider
+        self.backend_proc = None
         self.provider.route = lambda: self.selection.provider if self.selection else None
-        self.provider_lock = asyncio.Lock()  # 串行化 _ensure_provider,保证幂等不重复 spawn
-        self.player_proc: asyncio.subprocess.Process | None = None
-        self.player_lock = asyncio.Lock()  # 串行化 _ensure_player,同上
+        self.provider_lock = asyncio.Lock()  # 串行化选源+凭证引导
+        self.backend_lock = asyncio.Lock()  # 串行化拉起 backend,保证幂等不重复 spawn
         self.provider_error = (
             None  # provider 启动失败 code,get_provider 回灌(emit 易在前端未连时丢,#38)
         )
@@ -46,22 +50,23 @@ class Bridge(Supervision, ProviderRPC, PlaybackRPC):
         )
         # 恢复上次的普通队列(只存了 id 类字段;不自动开播,见 docs/design/queue.md §1.1)
         self.playback.restore(self.settings.get("queue"))
-        await self.player.listen()
         self.player.on_event = self._on_player_event
         self.provider.on_event = self._on_provider_event
-        self.provider.on_dead = self._provider_unresponsive
-        self.player.on_missing = self._ensure_player  # 崩了之后下一条命令把它拉回来
+        # 任一通道判死都杀同一 backend;两通道 on_missing 都汇到 _ensure_backend
+        # (provider 通道再做选源+凭证引导);连接丢失是连接级事件,挂一份处理
+        # (记断点 + 作废 Selection)。
+        self.player.on_dead = self._backend_unresponsive
+        self.provider.on_dead = self._backend_unresponsive
+        self.player.on_missing = self._player_missing  # 崩了之后下一条命令把它拉回来
         self.provider.on_missing = self._provider_missing  # 同上:含播放链路的 song_url
-        self.player.on_lost = self._player_connection_lost
+        self.backend.on_lost = self._backend_connection_lost
         log("bridge", "own", "info", f"started (dev={DEV})")
-        # player 常驻:启动时即 spawn(注入 XDG_RUNTIME_DIR,见 _child_env)
-        self.player_failed = (
-            False  # 启动失败态,get_playback 回灌给 UI(emit 易在前端 WS 未连时丢,#38)
-        )
-        await self._spawn_player()
-        await self._sync_player_volume()  # 否则 UI 滑块与实际输出对不上(见该方法注释)
-        # 预设了音源就在加载时后台拉起 provider 并选中(不阻塞启动),省去 UI 首次
-        # get_provider 的 spawn+连接延迟,避免面板闪一下"选源"再跳账号态。
+        # backend 常驻:启动时即 spawn+等连入+同步音量(注入 XDG_RUNTIME_DIR);失败态
+        # player_failed/provider_error 由 spawn 路径置位并 emit,回灌兜底(#38)。
+        self.player_failed = False
+        await self._ensure_backend()
+        # 预设了音源就在加载时后台选中并引导(不阻塞启动),省去 UI 首次
+        # get_provider 的选源+连接延迟,避免面板闪一下"选源"再跳账号态。
         if self.settings.get("provider"):
             self._track_task(self._ensure_provider(self.settings["provider"]))
         self._track_task(self._credential_refresh_loop())
@@ -146,18 +151,19 @@ class Bridge(Supervision, ProviderRPC, PlaybackRPC):
         log("bridge", "own", "info", "user data cleared")
 
     async def unload(self):
-        log("bridge", "own", "info", "unload: closing subprocesses and sockets")
-        # 主动下线不是崩溃:摘掉自愈钩子,免得 close() 引发的断连被当成 player 猝死,
+        log("bridge", "own", "info", "unload: closing subprocess and socket")
+        # 主动下线不是崩溃:摘掉自愈钩子,免得 close() 引发的断连被当成 backend 猝死,
         # 白记一次中断处、甚至在拆进程的路上又把它拉起来。
-        self.player.on_lost = self.player.on_missing = None
-        self.provider.end_session()
+        self.backend.on_lost = None
+        self.player.on_missing = None
+        self.provider.on_missing = None
+        self.backend.end_session()
         await self._flush_volume_persist()
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
-        await self._stop_process(self.provider_proc)
-        await self._stop_process(self.player_proc)
-        await self.provider.close()
-        await self.player.close()
+        await self._stop_process(self.backend_proc)
+        self.backend_proc = None
+        await self.backend.close()

@@ -1,14 +1,16 @@
 # 技术选型与分发
 
-## 统一 provider
+## 统一 backend
 
-provider 是一个 Rust 二进制(`provider/`):`src/main.rs` 只做连 socket、单写出和按请求 `provider`
-标签分发;`src/ncm/`、`src/qq/` 是两个后端,`src/lyric/` 是两家共用的歌词解析。
+backend 是一个 Rust 二进制:workspace 含 `wire`、`player`、`provider` 三个 lib crate 与
+`backend` bin crate。`backend/src/main.rs` 只做连 socket、单写出和按请求 `target`
+分发到 player / provider 组件线程;provider 组件内 `src/ncm/`、`src/qq/` 是两个后端,
+`src/lyric/` 是两家共用的歌词解析。
 
-- **一个进程、一次启动**:切换音源只是换路由,不停进程。两个后端的凭证、设备身份、登录任务同时在内存里,互不干扰。
-- **包体**:release 二进制约 4.7 MB,体积优化见[性能](performance.md)。
-- **依赖边界**:两个后端都走 rustls + ring,并共用同一版 reqwest / RustCrypto / rand,NEEDED 只有基础 libc
-  运行库,`scripts/check-binaries.py` 对 provider 执行与 player 同样严格的动态依赖白名单。
+- **一个进程、一次启动**:切换音源只是换路由,不停进程。两个后端的凭证、设备身份、登录任务同时在内存里,互不干扰;player 组件各跑独立 OS 线程 + runtime,provider 组件的任务自旋不阻塞 player 控制面。
+- **包体**:单个 backend 二进制同时承载两组件,合并后体积以 release 构建为准,体积优化见[性能](performance.md)。
+- **依赖边界**:两个后端都走 rustls + ring,并共用同一版 reqwest / RustCrypto / rand;`scripts/check-binaries.py`
+  对 backend 的白名单是基础 libc 运行库加 `libasound`。
 - **凭证兼容**:QQ 凭证为 snake_case JSON(QQMusicApi-rs 兼容同名字段与 camelCase 别名),设备档案存 `qq-device.json`。
 
 ## 网易云后端 — ncm-api-rs(Rust)
@@ -34,7 +36,7 @@ provider 是一个 Rust 二进制(`provider/`):`src/main.rs` 只做连 socket、
 
 - [QQMusicApi-rs](https://github.com/jinzhongjia/QQMusicApi-rs) 是 L-1124/QQMusicApi 的 Rust 实现,
   协议与上游一致(zzc 签名、QIMEI 设备指纹、扫码登录、QRC 解密等),作为库使用。
-- 取播放 URL 用库的 bypass 取链(`playable_url_with_ladder`),阶梯由 provider 自己定义:FLAC → MP3 320 →
+- 取播放 URL 用库的 bypass 取链(`playable_url_with_ladder`),阶梯由 provider 组件自己定义:FLAC → MP3 320 →
   MP3 128,一次请求问起问档及以下全部档位;`ct` 由设备 guid 稳定派生(同设备稳定、不同安装分散),
   URL / vkey 不进日志。
 - **无损只认 FLAC(#81)。** `O801`(库里叫 `OGG_640`「SQ 无损」)实测是伴唱用的 4 声道分轨:对有伴唱的歌,
@@ -45,7 +47,7 @@ provider 是一个 Rust 二进制(`provider/`):`src/main.rs` 只做连 socket、
   得出(只代表文件存在,权限仍以取链为准),取链从「上限」与它中较低的档起问,更低档留在同一次请求里
   兜底权限不足,不增加往返。
 
-## player — Rust,rodio + reqwest
+## player 组件(backend 内)— Rust,rodio + reqwest
 
 > 音频前提:目标 SteamOS 会话必须提供 PipeWire、ALSA 兼容层与 `libasound`。采用默认设备输出,
 > 不按设备品牌或声卡型号选择硬件;实际出声、音频设备切换和睡眠恢复仍须逐设备验收。
@@ -61,7 +63,7 @@ graph LR
 - **拉流**：`reqwest` 关闭默认特性，使用 `rustls-no-provider` + `webpki-roots` + `rustls` 的 ring 后端，不碰 OpenSSL。
 - **解码+输出**:`rodio`(内置 `symphonia` 解码 + `cpal` 输出),一个 crate 搞定解码/播放/seek/音量。
 - **构建目标**:`x86_64-unknown-linux-gnu`(默认)。**不用 musl。**
-- **依赖形态**:除系统基线(`libc`/`libm`/`libgcc_s`/动态加载器)外,player 只动态依赖
+- **依赖形态**:除系统基线(`libc`/`libm`/`libgcc_s`/动态加载器)外,backend(含 player 组件)只动态依赖
   `libasound.so.2` → ALSA 兼容层 → 用户 PipeWire,走系统混音/音量,不依赖 C OpenSSL 或 libpulse。
 - **可重复的兼容边界**:构建基础镜像固定 digest;`scripts/check-binaries.py` 检查产物的 x86-64
   架构、glibc 符号版本上限 2.39 和 Rust 动态依赖。镜像或依赖升级
@@ -85,7 +87,7 @@ graph LR
 
 player 额外托管标准 **MPRIS2** D-Bus 服务(`org.mpris.MediaPlayer2` + `.Player`),让桌面媒体控件、`playerctl`、蓝牙耳机 AVRCP 按键等消费者显示 now-playing 并控制播放。
 
-- **归属:player(Rust)而非 bridge。** bridge 跑在 Decky 冻结解释器只能 stdlib,手写 D-Bus 线协议代价大;player 是 Rust、常驻、且本就持有实时播放态(状态/进度/音量)。用 **`mpris-server`(基于 `zbus`,纯 Rust,直接走 session bus 线协议,不链 C `libdbus`)** —— 维持"ldd 只动态依赖 libasound"。
+- **归属:backend 的 player 组件(Rust)而非 bridge。** bridge 跑在 Decky 冻结解释器只能 stdlib,手写 D-Bus 线协议代价大;player 组件是 Rust、常驻、且本就持有实时播放态(状态/进度/音量)。用 **`mpris-server`(基于 `zbus`,纯 Rust,直接走 session bus 线协议,不链 C `libdbus`)** —— 维持"ldd 除基础 libc 外只动态依赖 libasound"。
 - **控制回路:MPRIS 是又一个汇入 bridge 的控制面。** 所有控制动作(play/pause/next/prev/seek/volume/loop/shuffle)不在 player 本地执行,而是上送 `{"ev":"player","type":"control","data":{"action",...}}` 事件;bridge 按 UI callable 同一套方法处理(bridge 是唯一真相源),再把常规命令下发 player + emit UI,MPRIS 与 UI 永不分叉。
 - **展示回路:** 状态/进度/音量由 player 自身音频态直接渲染(不往返);曲目元数据经 **`meta` 命令**(bridge→player,随切歌下发 title/artist/cover/时长 + 可否上下曲 + 播放模式)。
 - **失败降级:** 连不上 session bus(无 D-Bus / 无权限)→ 记 warn 跳过,绝不阻塞出声。
@@ -93,7 +95,7 @@ player 额外托管标准 **MPRIS2** D-Bus 服务(`org.mpris.MediaPlayer2` + `.P
 
 ## 登录与不可用歌曲
 
-- **登录:统一扫码(QR)。** 两个音源都走二维码登录,不做手机号 / 密码。bridge 向 provider 要二维码 → `emit` 给 QAM 显示 → 用户手机扫 → provider 轮询到凭证 → 回传 bridge → 存 `DECKY_PLUGIN_SETTINGS_DIR`。选中音源 / 重连时由 bridge 注入,provider 不自存。
+- **登录:统一扫码(QR)。** 两个音源都走二维码登录,不做手机号 / 密码。bridge 向 backend 的 provider 组件要二维码 → `emit` 给 QAM 显示 → 用户手机扫 → provider 组件轮询到凭证 → 回传 bridge → 存 `DECKY_PLUGIN_SETTINGS_DIR`。选中音源 / 重连时由 bridge 注入,provider 组件不自存。
   - 手柄友好:扫码无需文本输入。凭证过期 → 报错并提示重新扫码。
   - **QQ 基本播放依赖登录**:即使免费歌,`song_url` 匿名也返回 `104003`。**网易云相反**:免费歌 `song_url_v1` 匿名可播,登录只为 VIP / 高音质。
   - **认证取消**:QQ 后端的 `login` / `logout` / `set_credential` 在入口同步登记认证代次,再取消旧扫码任务(`abort`,不等待其自然结束)。退出先清本地凭证,迟到的服务端 logout 不能清掉新账号;二维码、轮询状态、错误、成功与凭证刷新提交前都复核代次。代次决定是否允许提交,协议字段不变。
@@ -106,17 +108,16 @@ player 额外托管标准 **MPRIS2** D-Bus 服务(`org.mpris.MediaPlayer2` + `.P
 ```json
 {
   "remote_binary": [
-    { "name": "player",   "url": "https://.../player-linux-x64",   "sha256hash": "..." },
-    { "name": "provider", "url": "https://.../provider-linux-x64", "sha256hash": "..." }
+    { "name": "backend", "url": "https://.../backend-linux-x64", "sha256hash": "..." }
   ]
 }
 ```
 
-对外分发物是插件包 + 两个从 Release 拉取的二进制,各自带 hash 校验。下载后缺执行位时 bridge 补 `chmod`。
+对外分发物是插件包 + 一个从 Release 拉取的 backend 二进制,带 hash 校验。下载后缺执行位时 bridge 补 `chmod`。
 
 ### 双通道:普通版(GitHub)+ CN 版(Cloudflare R2)
 
-普通版依赖走 GitHub Release。CN 版把两个二进制与插件 zip 全部镜像到作者的
+普通版依赖走 GitHub Release。CN 版把 backend 二进制与插件 zip 全部镜像到作者的
 Cloudflare R2(自定义域名 `dl.nvimer.org`),给国内用户更稳的下载。
 
 两个 zip 唯一差异 = `remote_binary[].url` 的主机名;二进制字节一致、sha256 不变。CN 版
