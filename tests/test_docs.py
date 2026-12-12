@@ -11,7 +11,7 @@ PHASE_TERMS = re.compile(
 TIMELINE_TERMS = re.compile(r"本轮|早期|修订|历史")
 RULE_STATEMENT = re.compile(r"不使用阶段代号|也不写")
 LINK = re.compile(r"\]\(([^)\s]+)\)|<a href=\"([^\"]+)\"")
-CODE_DIRS = ("src", "py_modules", "player/src", "provider/src", "backend/src", "wire/src", "tests")
+CODE_DIRS = ("src", "py_modules", "player/src", "provider/src", "daemon/src", "wire/src", "tests")
 CODE_SUFFIXES = {".ts", ".tsx", ".mjs", ".py", ".rs"}
 
 
@@ -55,6 +55,13 @@ class DocRules(unittest.TestCase):
             for path in sorted((ROOT / directory).rglob("*.md")):
                 found += hits(path, TIMELINE_TERMS)
         self.assertEqual(found, [])
+
+    def test_repo_root_has_no_backend_directory(self):
+        # 官方 Decky CLI 约定:插件根目录出现 backend/ 会被当作自定义 Decky
+        # backend,缺 Dockerfile 或 entrypoint.sh 时打包 panic。Rust bin crate
+        # 目录因此命名 daemon/(包名与二进制名仍是 backend)。
+        self.assertFalse((ROOT / "backend").exists())
+        self.assertTrue((ROOT / "daemon").is_dir())
 
     def test_relative_links_resolve(self):
         broken = []

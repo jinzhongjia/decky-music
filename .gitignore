@@ -58,7 +58,7 @@ yalc.lock
 
 # Ignore output folder
 
-backend/out
+daemon/out
 
 # Make sure to ignore any instance of the loader's decky_plugin.py
 decky_plugin.py

@@ -134,7 +134,7 @@ sequenceDiagram
 | [`playback.py`](../../py_modules/playback.py) / [`playback_queue.py`](../../py_modules/playback_queue.py) / [`playback_radio.py`](../../py_modules/playback_radio.py) | 播放意图、同曲重试与恢复；普通队列与电台职责分离，仍由 bridge 持有真相 |
 | `src/api.ts` | 前端唯一接口层:callable 声明、事件类型、运行时 guard |
 | `wire/src/lib.rs` | 协议 v2 Rust 侧共用:错误码 / 日志(含可选 `src`)/ 请求解析(含 `target` 与 `provider` 路由字段)/ 响应·事件构造 |
-| `backend/src/main.rs` | 唯一发布的二进制入口:连 socket、单写出、按 `target` 分发到 player / provider 组件线程 |
+| `daemon/src/main.rs` | 唯一发布的二进制入口:连 socket、单写出、按 `target` 分发到 player / provider 组件线程 |
 | `provider/src/ncm/protocol.rs` | 网易云后端的命令 args struct |
 | `player/src/protocol.rs` | player 的命令 args struct |
 | `provider/src/qq/` | QQ 后端:认证代次、按职责分组命令;`paging.rs` 固定 50 条上游窗口、跨页合并裁剪 |

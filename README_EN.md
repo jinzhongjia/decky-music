@@ -250,7 +250,7 @@ DECK_HOST=<user>@<steamos-ip> bash scripts/deploy.sh
 ```
 
 `scripts/deploy.sh` builds the frontend, packages the plugin, copies existing binaries, and restarts
-`plugin_loader`. It **does not rebuild** `backend`. After changing `backend/`, `player/`,
+`plugin_loader`. It **does not rebuild** `backend`. After changing `daemon/`, `player/`,
 `provider/`, or `wire/`, run the build command above before deploying.
 
 `DECK_HOST` is required; the SSH login does not have to be named `deck`. Before building, the script
@@ -275,7 +275,7 @@ no such device is currently available.
 | `src/` | React UI, player screens, provider screens, and the only frontend API layer |
 | `main.py` | Decky `Plugin` facade: `CALLABLES` allowlist plus `__getattr__` forwarding to the bridge |
 | `py_modules/` | Standard-library-only bridge, playback queue, protocol, and logging code |
-| `backend/` | Rust bin crate, the only released binary: connects the socket, single-writes frames, dispatches by `target` to both components |
+| `daemon/` | Rust bin crate, the only released binary: connects the socket, single-writes frames, dispatches by `target` to both components |
 | `player/` | Rust lib component (inside `backend`) for streaming, decoding, playback, controls, and MPRIS |
 | `wire/` | Rust implementation of bridge↔`backend` protocol v2, shared by the player and provider components |
 | `provider/` | Provider component (lib crate inside `backend`): QQ Music backend on `QQMusicApi-rs` + NetEase backend on `ncm-api-rs` |

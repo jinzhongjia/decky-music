@@ -43,8 +43,8 @@ UI (React)  ──Decky RPC(callable/emit)──  bridge (main.py)
 - `player/` —— Rust lib crate(backend 内 player 组件),`reqwest` + `rodio` 拉流/解码/出声/MPRIS
 - `provider/` —— Rust lib crate(backend 内 provider 组件):`src/ncm/`(ncm-api-rs)、
   `src/qq/`(QQMusicApi-rs)两个后端,`src/lyric/` 两家共用的歌词解析
-- `backend/` —— Rust bin crate(发布的唯一二进制):`src/main.rs` 连 socket、单写出、
-  按请求 `target` 分发到 player / provider 组件线程
+- `daemon/` —— Rust bin crate(发布的唯一二进制):`src/main.rs` 连 socket、单写出、
+  按请求 `target` 分发到 player / provider 组件线程;目录不用 `backend/` 名,以免官方 Decky CLI 误认作自定义 Decky backend
 
 ## Coding rules
 
@@ -186,7 +186,7 @@ bridge ↔ backend 走**协议 v2**(见 issue #31)。传输仍是 UDS + NDJSON�
 **构造 / 解码集中在各自的 protocol 模块,业务代码不碰裸 JSON**:
 `py_modules/protocol.py`(bridge,typed decode;连接级分发由 `ipc.Conn` 完成);
 Rust 共用 `wire` crate(错误码 `ErrorCode`、`LogLevel`、含 `target` 的请求解析、响应/事件构造),
-`backend/src/main.rs` 按 `target` 分发,`provider/src/ncm/protocol.rs` 与 `player/src/protocol.rs`
+`daemon/src/main.rs` 按 `target` 分发,`provider/src/ncm/protocol.rs` 与 `player/src/protocol.rs`
 只留各自的命令 args struct,QQ 后端的参数校验在 `provider/src/qq/args.rs`。
 改协议时 bridge、`wire`、backend、player、provider + `src/api.ts` 的
 `PlayerEvent`/`LoginEvent`/`ProviderEvent` 必须同步。协议模块配套单测(`tests/`、Rust `#[cfg(test)]`)。

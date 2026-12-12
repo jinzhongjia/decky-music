@@ -3,7 +3,7 @@
 ## 统一 backend
 
 backend 是一个 Rust 二进制:workspace 含 `wire`、`player`、`provider` 三个 lib crate 与
-`backend` bin crate。`backend/src/main.rs` 只做连 socket、单写出和按请求 `target`
+`backend` bin crate。`daemon/src/main.rs` 只做连 socket、单写出和按请求 `target`
 分发到 player / provider 组件线程;provider 组件内 `src/ncm/`、`src/qq/` 是两个后端,
 `src/lyric/` 是两家共用的歌词解析。
 

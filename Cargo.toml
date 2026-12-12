@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["wire", "player", "provider", "backend"]
+members = ["wire", "player", "provider", "daemon"]
 
 [profile.release]
 strip = true

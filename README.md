@@ -225,7 +225,7 @@ DECK_HOST=<user>@<steamos-ip> bash scripts/deploy.sh
 ```
 
 `scripts/deploy.sh` 会构建前端、打包插件、复制已有二进制并重启 `plugin_loader`。它**不会重新构建**
-backend；修改 `backend/`、`player/`、`provider/` 或 `wire/` 后，必须先运行上面的构建命令。
+backend；修改 `daemon/`、`player/`、`provider/` 或 `wire/` 后，必须先运行上面的构建命令。
 
 `DECK_HOST` 必填，SSH 登录用户不必名为 `deck`。脚本在构建前从远端 `plugin_loader` 服务配置
 发现实际插件目录；无法可靠发现时停止，不猜测 `/home/deck`。可用
@@ -246,7 +246,7 @@ backend；修改 `backend/`、`player/`、`provider/` 或 `wire/` 后，必须�
 | `src/` | React UI、播放器页面、provider 页面和唯一前端 API 层 |
 | `main.py` | Decky `Plugin` facade：`CALLABLES` 白名单 + `__getattr__` 转发给 bridge |
 | `py_modules/` | bridge、播放队列、协议和日志实现，只使用 Python 标准库 |
-| `backend/` | Rust bin crate，唯一发布的二进制：连 socket、单写出、按 `target` 分发到两组件 |
+| `daemon/` | Rust bin crate，唯一发布的二进制：连 socket、单写出、按 `target` 分发到两组件 |
 | `player/` | Rust lib 组件（backend 内），流式拉取、解码、播放、控制与 MPRIS |
 | `wire/` | bridge ↔ backend 协议 v2 的 Rust 实现，player 与 provider 组件共用 |
 | `provider/` | backend 内 provider 组件（lib crate）：`QQMusicApi-rs` 的 QQ 音乐后端 + `ncm-api-rs` 的网易云后端 |

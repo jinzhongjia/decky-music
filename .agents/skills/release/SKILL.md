@@ -21,7 +21,7 @@ description: 发布 decky-music 新版本(pre-release 或正式)。当用户说"
 
 ```bash
 sed -i 's/"version": "旧"/"version": "X"/' package.json
-sed -i 's/^version = "旧"/version = "X"/' backend/Cargo.toml player/Cargo.toml provider/Cargo.toml
+sed -i 's/^version = "旧"/version = "X"/' daemon/Cargo.toml player/Cargo.toml provider/Cargo.toml
 cargo update -p backend --offline                        # 同步 Cargo.lock
 ```
 
