@@ -93,13 +93,13 @@ class TestPumpStderr(unittest.TestCase):
                 f"thread panicked: https://example.invalid/?token={secret}\n".encode(),
             ]
         )
-        asyncio.run(log_mod.pump_stderr("player", stream))
+        asyncio.run(log_mod.pump_stderr("backend", stream))
         self.assertEqual([r[1] for r in self.records], ["debug", "warn"])
         self.assertNotIn(secret, repr(self.records))
         self.assertNotIn("https://", repr(self.records))
 
     def test_no_stream_is_a_noop(self):
-        asyncio.run(log_mod.pump_stderr("player", None))
+        asyncio.run(log_mod.pump_stderr("backend", None))
         self.assertEqual(self.records, [])
 
 

@@ -1,5 +1,6 @@
-"""player 启动兜底单测:缺二进制(remote_binary 下载失败)时,_spawn_player
-不裸炸 _main,而是给 UI 报 player_start_failed;spawn 成功则不发错误事件。
+"""backend 启动兜底单测:缺二进制时 spawn 不裸炸,而是两域各报稳定错误码
+(player_start_failed / provider_start_failed),连入超时报 provider_start_timeout;
+spawn 成功则不发错误事件。
 
 decky 是 Decky 运行时注入的模块,测试里打桩。运行:python -m unittest tests/test_player_spawn.py
 """
@@ -31,17 +32,37 @@ decky_stub = sys.modules["decky"]
 
 import child_process
 import ipc
+import supervision
 from bridge import Bridge  # noqa: E402
+from ipc import Conn  # noqa: E402
 
 
-class _FakePlayer:
-    path = "/tmp/player.sock"
+class _LiveProc:
+    returncode = None
+
+    def kill(self):
+        self.returncode = -9
+
+    terminate = kill
 
 
-class TestPlayerSpawn(unittest.TestCase):
+def _bridge():
+    b = Bridge()
+    b.backend = Conn()
+    b.player = b.backend.player
+    b.provider = b.backend.provider
+    b.backend_proc = None
+    b.backend_lock = asyncio.Lock()
+    b.provider_lock = asyncio.Lock()
+    b.player_failed = False
+    b.provider_error = None
+    b.settings = {"provider": "ncm", "accounts": {}, "volume": 0.8}
+    return b
+
+
+class TestBackendSpawn(unittest.TestCase):
     def setUp(self):
-        self.b = Bridge()
-        self.b.player = _FakePlayer()
+        self.b = _bridge()
         self.emitted = []
 
         async def capture(ev, payload):
@@ -55,56 +76,81 @@ class TestPlayerSpawn(unittest.TestCase):
         decky_stub.emit = self._saved_emit
         child_process.spawn = self._saved_spawn
 
-    def test_missing_binary_emits_error_no_raise(self):
+    def test_missing_binary_emits_both_errors_no_raise(self):
         async def boom(*_a, **_k):
-            raise FileNotFoundError("bin/player")  # 缺二进制的真实异常
+            raise FileNotFoundError("bin/backend")  # 缺二进制的真实异常
 
         child_process.spawn = boom
-        asyncio.run(self.b._spawn_player())  # 关键:不应向上抛,否则 _main 整个挂掉
-        self.assertEqual(len(self.emitted), 1)
-        ev, payload = self.emitted[0]
-        self.assertEqual(ev, "player")
-        self.assertEqual(payload["type"], "error")
-        self.assertEqual(payload["data"]["code"], "player_start_failed")
+
+        async def run():
+            try:
+                await self.b._spawn_backend()  # 关键:不应向上抛,否则启动流程整个挂掉
+            finally:
+                await self.b.backend.close()
+
+        asyncio.run(run())
+        by_channel = dict(self.emitted)
+        self.assertEqual(
+            by_channel["player"]["data"]["code"], "player_start_failed"
+        )
+        self.assertEqual(by_channel["player"]["type"], "error")
+        self.assertEqual(
+            by_channel["provider"]["data"]["code"], "provider_start_failed"
+        )
         self.assertTrue(self.b.player_failed)  # 回灌兜底态:get_playback 据此让 UI 补显 banner(#38)
+        self.assertEqual(self.b.provider_error, "provider_start_failed")
 
     def test_spawn_ok_no_error_event(self):
         async def ok(*_a, **_k):
-            return object()
+            self.b.backend.connected.set()
+            return _LiveProc()
 
         child_process.spawn = ok
-        asyncio.run(self.b._spawn_player())
+
+        async def run():
+            try:
+                self.assertTrue(await self.b._spawn_backend())
+            finally:
+                await self.b.backend.close()
+
+        asyncio.run(run())
         self.assertEqual(self.emitted, [])
         self.assertFalse(self.b.player_failed)
+        self.assertIsNone(self.b.provider_error)
+        self.assertIsNotNone(self.b.backend_proc)
 
+    def test_connect_timeout_emits_provider_start_timeout_once_each(self):
+        async def never_connects(*_a, **_k):
+            return _LiveProc()
 
-class TestProviderSpawn(unittest.TestCase):
-    """provider 缺二进制:_ensure_provider 兜住失败、记 provider_error,get_provider 回灌给 UI(#38 同款回灌)。"""
+        child_process.spawn = never_connects
+        saved = supervision.BACKEND_CONNECT_TIMEOUT
+        supervision.BACKEND_CONNECT_TIMEOUT = 0.05
+        try:
 
-    def setUp(self):
-        self.b = Bridge()
-        self.b.provider = ipc.Conn("provider")
-        self.b.provider_proc = None
-        self.b.provider_which = None
-        self.b.provider_lock = asyncio.Lock()
-        self.b.provider_error = None
-        self.b.settings = {"provider": "ncm", "accounts": {}}
-        self._saved_emit = decky_stub.emit
-        self._saved_spawn = child_process.spawn
-        self._saved_bin = child_process.BIN
-        decky_stub.emit = _emit  # 丢弃 emit(测回灌,不测 emit)
+            async def run():
+                try:
+                    self.assertFalse(await self.b._spawn_backend())
+                finally:
+                    await self.b.backend.close()
 
-    def tearDown(self):
-        decky_stub.emit = self._saved_emit
-        child_process.spawn = self._saved_spawn
-        child_process.BIN = self._saved_bin
+            asyncio.run(run())
+        finally:
+            supervision.BACKEND_CONNECT_TIMEOUT = saved
+        codes = [(ev, p["data"]["code"]) for ev, p in self.emitted]
+        self.assertEqual(
+            codes,
+            [("player", "player_start_failed"), ("provider", "provider_start_timeout")],
+        )
+        self.assertEqual(self.b.provider_error, "provider_start_timeout")
 
-    def test_spawn_fail_sets_error_and_get_provider_relays(self):
+    def test_spawn_fail_via_ensure_provider_sets_error_and_get_provider_relays(self):
+        """缺二进制:_ensure_provider 兜住失败、记 provider_error,get_provider 回灌(#38)。"""
+
         async def boom(*_a, **_k):
-            raise FileNotFoundError("bin/provider")
+            raise FileNotFoundError("bin/backend")
 
         child_process.spawn = boom
-        child_process.BIN = lambda name: "/nonexistent/" + name
 
         async def scenario():
             try:
@@ -113,7 +159,7 @@ class TestProviderSpawn(unittest.TestCase):
                 st = await self.b.get_provider()
                 self.assertEqual(st["error"], "provider_start_failed")
             finally:
-                await self.b.provider.close()
+                await self.b.backend.close()
 
         asyncio.run(scenario())
 
@@ -133,7 +179,7 @@ class TestSpawnChmod(unittest.TestCase):
         self.assertFalse(os.stat(exe).st_mode & stat.S_IXUSR)
 
         async def run():
-            proc = await child_process.spawn("test", exe)
+            proc = await child_process.spawn("backend", exe)
             await proc.wait()
             return proc.returncode
 

@@ -22,7 +22,9 @@ class TestDiagnosticSafety(unittest.IsolatedAsyncioTestCase):
     async def test_real_socket_response_log_and_stderr_are_safe(self):
         bridge = Bridge()
         bridge.settings = {"provider": "qq"}
-        bridge.provider = Conn("provider")
+        bridge.backend = Conn()
+        bridge.player = bridge.backend.player
+        bridge.provider = bridge.backend.provider
         bridge.provider.on_event = bridge._on_provider_event
         emitted = []
 
@@ -30,9 +32,9 @@ class TestDiagnosticSafety(unittest.IsolatedAsyncioTestCase):
             emitted.append((channel, payload))
 
         with tempfile.TemporaryDirectory() as directory, patch.object(ipc, "RUNTIME", directory):
-            await bridge.provider.listen()
-            reader, writer = await asyncio.open_unix_connection(bridge.provider.path)
-            await asyncio.wait_for(bridge.provider.connected.wait(), 1)
+            await bridge.backend.listen()
+            reader, writer = await asyncio.open_unix_connection(bridge.backend.path)
+            await asyncio.wait_for(bridge.backend.connected.wait(), 1)
             bridge._select("qq")
             with (
                 patch.object(decky, "emit", emit),
@@ -40,6 +42,7 @@ class TestDiagnosticSafety(unittest.IsolatedAsyncioTestCase):
             ):
                 request = asyncio.create_task(bridge.search_songs("valid"))
                 frame = json.loads(await asyncio.wait_for(reader.readline(), 1))
+                self.assertEqual(frame["target"], "provider")
                 frames = [
                     {"ev": "log", "level": "warn", "where": SECRET, "msg": SECRET},
                     {"ev": "log", "level": "warn", "where": "song_url", "msg": "upstream_timeout"},
@@ -62,10 +65,10 @@ class TestDiagnosticSafety(unittest.IsolatedAsyncioTestCase):
                 stderr = asyncio.StreamReader()
                 stderr.feed_data(("Traceback: " + SECRET + "\n").encode())
                 stderr.feed_eof()
-                await log.pump_stderr("provider", stderr)
+                await log.pump_stderr("backend", stderr)
             writer.close()
             await writer.wait_closed()
-            await bridge.provider.close()
+            await bridge.backend.close()
         visible = repr(records.output) + repr(response) + repr(emitted)
         self.assertNotIn(SECRET, visible)
         self.assertEqual(response["error"], "upstream_timeout")

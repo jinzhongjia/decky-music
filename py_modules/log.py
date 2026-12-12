@@ -25,17 +25,22 @@ _LEVELS = {
 
 
 def log(source: str, origin: str, level: str, msg: str):
-    """source ∈ bridge|player|provider;origin ∈ own|socket|stderr;
+    """source ∈ bridge|player|provider|backend;origin ∈ own|socket|stderr;
     level ∈ debug(仅 dev)|info|warn|error。"""
     decky.logger.log(_LEVELS.get(level, logging.INFO), "[%s·%s] %s", source, origin, msg)
 
 
 def log_child_event(source, event):
     # Category and stable codes retain context without trusting child-controlled prose.
+    # 组件来源只认 player/provider,其余(含缺失)按 backend 记 —— src 的归一化在
+    # protocol 解码处完成,这里再兜一层,子进程不能借 src 写出任意 source 标签。
+    src = getattr(event, "src", None)
+    if src not in ("player", "provider"):
+        src = "backend"
     category = safe_category(event.where)
     code = safe_code(event.msg, "")
     message = code or "child diagnostic"
-    log(source, "socket", event.level, f"{category}: {message}")
+    log(src, "socket", event.level, f"{category}: {message}")
 
 
 # 每次启动必现的库级探测噪声(issue #46)。ALSA/PipeWire 枚举候选设备时逐个试探,试不通

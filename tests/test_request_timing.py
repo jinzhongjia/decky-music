@@ -8,6 +8,7 @@ decky 是 Decky 运行时注入的模块,测试里打桩。运行:python -m unit
 """
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -47,7 +48,7 @@ class _FakeWriter:
 
 class TestRequestTiming(unittest.TestCase):
     def setUp(self):
-        self.conn = ipc.Conn("provider")
+        self.conn = ipc.Conn()
         self.conn.writer = _FakeWriter()
         self.logs = []
         self._saved_log = ipc.log
@@ -62,7 +63,7 @@ class TestRequestTiming(unittest.TestCase):
         """跑一次 request,并在它挂上 pending 后立刻替读循环把响应塞回去。"""
 
         async def run():
-            task = asyncio.create_task(self.conn.request("song_url", {"id": "x"}))
+            task = asyncio.create_task(self.conn.provider.request("song_url", {"id": "x"}))
             while not self.conn.pending:  # 等 request 把 future 登记进在途表
                 await asyncio.sleep(0)
             rid, fut = next(iter(self.conn.pending.items()))
@@ -74,6 +75,8 @@ class TestRequestTiming(unittest.TestCase):
     def test_fast_request_logs_debug(self):
         resp = self._round_trip()
         self.assertTrue(resp.ok)
+        frame = json.loads(self.conn.writer.lines[0])
+        self.assertEqual(frame["target"], "provider")  # provider 通道打自己的 target
         levels = [lv for lv, _ in self.logs]
         self.assertIn("debug", levels)
         self.assertNotIn("warn", levels)
@@ -92,7 +95,7 @@ class TestRequestTiming(unittest.TestCase):
         saved = ipc.REQUEST_TIMEOUT
         ipc.REQUEST_TIMEOUT = 0.01
         try:
-            resp = asyncio.run(self.conn.request("song_url"))
+            resp = asyncio.run(self.conn.provider.request("song_url"))
         finally:
             ipc.REQUEST_TIMEOUT = saved
         self.assertFalse(resp.ok)

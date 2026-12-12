@@ -1,7 +1,7 @@
-"""bridge ↔ child 协议 v1:构造 request、解码 child 消息(response/event/log)+ 严格校验。
+"""bridge ↔ backend 协议:构造 request、解码 child 消息(response/event/log)+ 严格校验。
 
-见 issue #31。只用 stdlib(bridge 跑在 Decky 冻结的 CPython 里,严禁第三方依赖)。
-解码在边界尽早失败(ProtocolError),坏消息不塞进业务逻辑。
+见 docs/design/protocol.md。只用 stdlib(bridge 跑在 Decky 冻结的 CPython 里,
+严禁第三方依赖)。解码在边界尽早失败(ProtocolError),坏消息不塞进业务逻辑。
 """
 
 from dataclasses import dataclass
@@ -9,6 +9,7 @@ from typing import Any
 
 JsonObject = dict[str, Any]
 _LOG_LEVELS = {"debug", "info", "warn", "error"}
+_LOG_SOURCES = {"player", "provider"}
 MAX_FRAME_BYTES = 1 << 20
 
 
@@ -35,7 +36,7 @@ class ChildEvent:
     ev: str
     type: str
     data: JsonObject
-    provider: str | None = None  # 统一 provider 进程给事件打的音源标签;player 事件为 None
+    provider: str | None = None  # backend 给 provider 域事件打的音源标签;player 事件为 None
 
 
 @dataclass(frozen=True)
@@ -43,17 +44,24 @@ class LogEvent:
     level: str
     where: str
     msg: str
+    src: str = "backend"  # 组件线程来源(player/provider);缺失或不在白名单内记 backend
 
 
-# ---- 构造(bridge → child) ----
+# ---- 构造(bridge → backend) ----
 
 
 def request(
-    id: int, cmd: str, args: JsonObject | None = None, provider: str | None = None
+    id: int,
+    cmd: str,
+    args: JsonObject | None = None,
+    provider: str | None = None,
+    *,
+    target: str,
 ) -> JsonObject:
-    # provider:统一 provider 进程据此路由到 qq / ncm 后端;发给 player 的请求不带
-    msg = {"id": id, "cmd": cmd, "args": args or {}}
-    if provider is not None:
+    # target 必填(协议 v2):player/provider 通道各打自己的 target;provider 通道另带
+    # 顶层 provider 路由到 qq / ncm。缺 target 是构造方 bug,直接在此失败而非猜测。
+    msg = {"id": id, "target": target, "cmd": cmd, "args": args or {}}
+    if target == "provider" and provider is not None:
         msg["provider"] = provider
     return msg
 
@@ -114,4 +122,5 @@ def _decode_log(raw: dict) -> LogEvent:
     where, msg = raw.get("where", ""), raw.get("msg", "")
     if not isinstance(where, str) or not isinstance(msg, str):
         raise ProtocolError("log event where/msg must be strings")
-    return LogEvent(level, where, msg)
+    src = raw.get("src")
+    return LogEvent(level, where, msg, src if src in _LOG_SOURCES else "backend")

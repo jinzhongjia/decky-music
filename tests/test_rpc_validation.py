@@ -16,7 +16,8 @@ class TestRpcValidation(unittest.IsolatedAsyncioTestCase):
         self.bridge = Bridge()
         self.bridge.settings = music_settings.normalize_settings({"provider": "qq", "volume": 0.3})
         self.bridge.provider = FakeConn()
-        self.bridge.player = Conn("player")
+        self.bridge.backend = Conn()
+        self.bridge.player = self.bridge.backend.player
         self.bridge.player.on_missing = AsyncMock()
         self.bridge.playback = Playback(self.bridge.player, self.bridge.provider)
         self.bridge.playback.restore({"items": [{"id": "saved"}], "index": 0})
