@@ -1,6 +1,6 @@
 {
   "name": "decky-music",
-  "version": "1.1.8",
+  "version": "1.2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/jinzhongjia/decky-music.git"
@@ -26,8 +26,8 @@
   "remote_binary": [
     {
       "name": "backend",
-      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.1.8/backend-linux-x64",
-      "sha256hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "url": "https://github.com/jinzhongjia/decky-music/releases/download/v1.2.0/backend-linux-x64",
+      "sha256hash": "f8a8ed97a26520025376d45563326f04deb4aa682b1f6fe8e80263e80348b644"
     }
   ],
   "dependencies": {
