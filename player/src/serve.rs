@@ -1,7 +1,5 @@
 use std::sync::{mpsc, Arc};
 
-use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::mpsc as tmpsc;
 
 use crate::audio::{audio_thread, AudioCmd, AudioEv};
@@ -10,43 +8,87 @@ use crate::mpris;
 use crate::protocol::{self, ErrorCode};
 use crate::protocol::{log_json, LogLevel};
 
-pub(crate) async fn socket_loop(socket: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let stream = UnixStream::connect(socket).await?;
-    let (rd, mut wr) = stream.into_split();
-    let mut reader = BufReader::new(rd);
-    let mut frame = Vec::new();
-
+/// player 组件主循环:从 backend 收命令,响应/事件经 out 发回 backend 的单一写出。
+/// 通道关闭(backend 退出)时失效当前加载并停音频线程后返回。
+pub async fn serve(
+    mut rx: tmpsc::UnboundedReceiver<protocol::Request>,
+    out_tx: tmpsc::UnboundedSender<String>,
+) {
     // 音频线程 + 两条 channel:cmd(tokio→audio,std mpsc)、event(audio→tokio,tokio mpsc)。
     // audio 侧保留 sender，rodio source 完成/消耗进度通过同一命令队列唤醒它。
     let (cmd_tx, cmd_rx) = mpsc::channel::<AudioCmd>();
-    let (ev_tx, mut ev_rx) = tmpsc::unbounded_channel::<(u64, AudioEv)>();
+    let (ev_tx, ev_rx) = tmpsc::unbounded_channel::<(u64, AudioEv)>();
     let mut loads = Loads::new();
     let load_state = Arc::clone(&loads.state);
     let audio_cmd_tx = cmd_tx.clone();
     std::thread::spawn(move || audio_thread(cmd_rx, audio_cmd_tx, ev_tx, load_state));
 
-    // 单一写出:命令响应 + 事件都汇到这里串行写回,避免并发写乱帧
-    let (out_tx, mut out_rx) = tmpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
-        while let Some(line) = out_rx.recv().await {
-            if line.len() > protocol::MAX_FRAME_BYTES {
-                break;
-            }
-            if wr.write_all(line.as_bytes()).await.is_err()
-                || wr.write_all(b"\n").await.is_err()
-                || wr.flush().await.is_err()
-            {
-                break;
-            }
-        }
-    });
-
     // MPRIS2:连 session bus 暴露 now-playing + 控制。失败降级 None(记 warn),绝不阻塞出声。
     let mpris = mpris::start(out_tx.clone()).await;
+    spawn_event_pump(
+        ev_rx,
+        mpris.clone(),
+        Arc::clone(&loads.state),
+        out_tx.clone(),
+    );
 
-    let ev_out = out_tx.clone();
-    let event_loads = Arc::clone(&loads.state);
-    let ev_mpris = mpris.clone();
+    let debug = std::env::var("DECKY_MUSIC_DEBUG").is_ok(); // release 下不发 debug 日志
+    while let Some(req) = rx.recv().await {
+        if debug {
+            let _ = out_tx.send(log_json(LogLevel::Debug, "cmd", debug_command(&req.cmd)));
+        }
+        run_command(&mut loads, &cmd_tx, &mpris, &out_tx, req).await;
+    }
+    loads.invalidate(&out_tx).await;
+    let _ = cmd_tx.send(AudioCmd::Stop);
+}
+
+fn debug_command(cmd: &str) -> &str {
+    match cmd {
+        "load" | "meta" | "pause" | "resume" | "stop" | "volume" | "seek" => cmd,
+        _ => "unknown",
+    }
+}
+
+/// 一条命令的分发:load 后台化、meta 只碰 MPRIS、stop 先失效加载,其余直达音频线程。
+async fn run_command(
+    loads: &mut Loads,
+    cmd_tx: &mpsc::Sender<AudioCmd>,
+    mpris: &Option<Arc<mpris::MprisServer>>,
+    out_tx: &tmpsc::UnboundedSender<String>,
+    req: protocol::Request,
+) {
+    // load 后台化:慢 CDN 打开(可 20s+)不阻塞命令循环,pause/next/新 load 即时处理
+    if req.cmd == "load" {
+        loads.start(cmd_tx, out_tx, req).await;
+        return;
+    }
+    if req.cmd == "meta" {
+        let resp = match protocol::parse_args::<protocol::MetaArgs>(&req) {
+            Ok(a) => {
+                if let Some(m) = mpris {
+                    mpris::apply_meta(m, a).await;
+                }
+                protocol::ok_empty(req.id)
+            }
+            Err(_) => protocol::err(req.id, ErrorCode::MissingField, "bad meta args"),
+        };
+        let _ = out_tx.send(resp);
+        return;
+    }
+    if req.cmd == "stop" {
+        loads.invalidate(out_tx).await;
+    }
+    let resp = handle_request(cmd_tx, req).await;
+    let _ = out_tx.send(resp);
+}
+
+fn spawn_event_pump(
+    mut ev_rx: tmpsc::UnboundedReceiver<(u64, AudioEv)>,
+    ev_mpris: Option<Arc<mpris::MprisServer>>,
+    event_loads: Arc<parking_lot::Mutex<crate::loading::LoadState>>,
+    ev_out: tmpsc::UnboundedSender<String>,
+) {
     tokio::spawn(async move {
         while let Some((generation, e)) = ev_rx.recv().await {
             if event_loads.lock().generation != generation {
@@ -71,65 +113,11 @@ pub(crate) async fn socket_loop(socket: &str) -> Result<(), Box<dyn std::error::
             forward_audio_event(&event_loads, generation, e, &ev_out);
         }
     });
-
-    let debug = std::env::var("DECKY_MUSIC_DEBUG").is_ok(); // release 下不发 debug 日志
-
-    // NDJSON:每条一行 {json}\n,UTF-8,单条 ≤ 1 MiB。
-    while let Some(line) = protocol::read_frame(&mut reader, &mut frame).await? {
-        let req = match protocol::parse_request(&line) {
-            Ok(r) => r,
-            // 解析失败拿不到 id → 记录并丢弃(协议 v1 规则)
-            Err(_) => {
-                let _ = out_tx.send(log_json(
-                    LogLevel::Warn,
-                    "protocol",
-                    "invalid request frame",
-                ));
-                continue;
-            }
-        };
-        if debug {
-            let command = match req.cmd.as_str() {
-                "load" | "meta" | "pause" | "resume" | "stop" | "volume" | "seek" => {
-                    req.cmd.as_str()
-                }
-                _ => "unknown",
-            };
-            let _ = out_tx.send(log_json(LogLevel::Debug, "cmd", command));
-        }
-        // load 后台化:慢 CDN 打开(可 20s+)不阻塞命令循环,pause/next/新 load 即时处理
-        if req.cmd == "load" {
-            loads.start(&cmd_tx, &out_tx, req).await;
-            continue;
-        }
-        // meta:更新 MPRIS 展示态,不碰音频线程(mpris 不可用时静默 ok)
-        if req.cmd == "meta" {
-            let resp = match protocol::parse_args::<protocol::MetaArgs>(&req) {
-                Ok(a) => {
-                    if let Some(m) = &mpris {
-                        mpris::apply_meta(m, a).await;
-                    }
-                    protocol::ok_empty(req.id)
-                }
-                Err(_) => protocol::err(req.id, ErrorCode::MissingField, "bad meta args"),
-            };
-            let _ = out_tx.send(resp);
-            continue;
-        }
-        if req.cmd == "stop" {
-            loads.invalidate(&out_tx).await;
-        }
-        let resp = handle_request(&cmd_tx, req).await;
-        let _ = out_tx.send(resp);
-    }
-    loads.invalidate(&out_tx).await;
-    let _ = cmd_tx.send(AudioCmd::Stop);
-    Ok(())
 }
 
 async fn handle_request(cmd_tx: &mpsc::Sender<AudioCmd>, req: protocol::Request) -> String {
     match req.cmd.as_str() {
-        // "load" 不在此处:在 socket_loop 里 spawn 后台处理(见 spawn_load),不阻塞命令循环
+        // "load" 不在此处:在 run_command 里后台处理,不阻塞命令循环
         "pause" => send(cmd_tx, AudioCmd::Pause, req.id),
         "resume" => send(cmd_tx, AudioCmd::Resume, req.id),
         "stop" => send(cmd_tx, AudioCmd::Stop, req.id),
@@ -176,6 +164,7 @@ mod tests {
             &cmd_tx,
             protocol::Request {
                 id,
+                target: None,
                 cmd: cmd.to_string(),
                 args,
                 provider: None,
