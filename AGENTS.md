@@ -5,7 +5,7 @@
 以下为使用的库:
 
 - https://github.com/jinzhongjia/QQMusicApi-rs —— QQ 音乐后端(Rust 库,L-1124/QQMusicApi 的 Rust 实现)
-- https://github.com/jinzhongjia/ncm-api-rs(`feat/sync-upstream-2026-10` 分支)—— 网易云后端(Rust 库)
+- https://github.com/jinzhongjia/ncm-api-rs(`main` 分支)—— 网易云后端(Rust 库)
 - https://github.com/SteamDeckHomebrew/decky-loader —— 插件宿主 / API 来源
 - rodio + reqwest(rustls-tls)—— backend 内 player 组件拉流/解码/输出
 - @decky/api + @decky/ui —— 前端
