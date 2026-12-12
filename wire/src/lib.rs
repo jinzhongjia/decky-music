@@ -105,6 +105,28 @@ pub fn lower_priority(niceness: i32) {
     }
 }
 
+/// 对当前进程禁用透明大页(THP)合并,须在进程做任何可观分配之前调用一次。
+/// SteamOS 上 THP=always 时 khugepaged 会把稀疏堆里 malloc_trim 还回的空洞折叠成大页,
+/// 使已归还的内存重新占用 RSS;禁用后归还的页不再被折叠回来。仅 Linux 生效,失败忽略。
+pub fn disable_huge_pages() {
+    // SAFETY: prctl 只接收标量参数、不涉及指针;失败(老内核无此选项等)静默忽略。
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+}
+
+/// 把堆顶的空闲页还给操作系统(glibc `malloc_trim(0)`):大块临时分配(如一整批歌曲
+/// 元数据)释放后 glibc 常把页留在 arena 里,RSS 不降;这里在重活告一段落后主动归还。
+/// 只在 linux+gnu 生效,其它平台为 no-op。调用方须避开热路径与音频回调。
+pub fn release_free_memory() {
+    // SAFETY: malloc_trim 只接收一个 pad 参数、不涉及指针,线程安全。
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 thread_local! {
     /// 调用线程的日志来源标签("player" / "provider");未设置时 log_json 省略 src。
     static LOG_SOURCE: Cell<Option<&'static str>> = const { Cell::new(None) };
@@ -282,6 +304,16 @@ mod tests {
     #[derive(Debug, Deserialize)]
     struct LoadArgs {
         url: String,
+    }
+
+    #[test]
+    fn release_free_memory_is_safe_noop_or_trim() {
+        release_free_memory();
+    }
+
+    #[test]
+    fn disable_huge_pages_is_safe_to_call() {
+        disable_huge_pages();
     }
 
     #[test]

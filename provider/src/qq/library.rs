@@ -20,6 +20,35 @@ const COMMANDS: [&str; 8] = [
 /// 红心种子一发拉全量的上限(每页 50 是本插件钳制,非接口限制)。
 const LIKED_SEED_LIMIT: i64 = 500;
 
+/// 红心种子的最小响应:只读 `songlist[].mid`,不建整表 `Song`。
+/// crate 的 cgi 通道内部仍先把响应体解析成 `Value`(没有流式入口),但这样省掉与
+/// `Value` 同时存活的整份 `Song` 列表克隆,峰值只剩 `Value` 与 mid 列表。
+struct LikedIdsPage {
+    ids: Vec<String>,
+}
+
+impl qqmusic_api::FromJson for LikedIdsPage {
+    fn from_json(value: &Value) -> Result<Self, qqmusic_api::json::JsonError> {
+        let ids = value
+            .get("songlist")
+            .and_then(Value::as_array)
+            .map(|songs| {
+                songs
+                    .iter()
+                    .filter_map(|s| s.get("mid").and_then(Value::as_str))
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self { ids })
+    }
+
+    fn json_default() -> Option<Self> {
+        Some(Self { ids: Vec::new() })
+    }
+}
+
 pub fn handles(cmd: &str) -> bool {
     COMMANDS.contains(&cmd)
 }
@@ -70,19 +99,27 @@ async fn user_assets(c: &Client, cred: &Credential) -> CmdResult {
 }
 
 /// 红心种子:返回 mid 列表,与 like_song / 当前曲 id 同一体系。
+/// 参数与 qqmusic_api `get_fav_song` 页 1 一致(dirid/tag/orderlist/enc_host_uin),
+/// 但响应只解成 LikedIdsPage:全量拉取只为取 mid,不值得建整表 Song。
 async fn liked_ids(c: &Client, cred: &Credential) -> CmdResult {
     let r = c
-        .user()
-        .get_fav_song(&cred.encrypt_uin, 1, LIKED_SEED_LIMIT, None)
+        .cgi::<LikedIdsPage>(
+            "music.srfDissInfo.DissInfo",
+            "CgiGetDiss",
+            json!({
+                "disstid": 0,
+                "dirid": qqmusic_api::modules::songlist::LIKE_DIRID,
+                "tag": true,
+                "song_begin": 0,
+                "song_num": LIKED_SEED_LIMIT,
+                "userinfo": true,
+                "orderlist": true,
+                "enc_host_uin": &cred.encrypt_uin,
+            }),
+        )
         .send()
         .await?;
-    let ids: Vec<&str> = r
-        .songs
-        .iter()
-        .map(|s| s.mid.as_str())
-        .filter(|m| !m.is_empty())
-        .collect();
-    Ok(json!({ "ids": ids }))
+    Ok(json!({ "ids": r.ids }))
 }
 
 async fn fav_songs(c: &Client, cred: &Credential, limit: i64, offset: i64) -> CmdResult {
@@ -171,4 +208,41 @@ async fn fav_playlist(c: &Client, id: i64, on: bool) -> CmdResult {
         user.unfav_songlist(id, None).await?
     };
     Ok(json!({ "success": success }))
+}
+
+#[cfg(test)]
+mod tests {
+    use qqmusic_api::FromJson as _;
+
+    use super::*;
+
+    fn ids(body: Value) -> Vec<String> {
+        LikedIdsPage::from_json(&body).unwrap().ids
+    }
+
+    #[test]
+    fn liked_page_extracts_only_mids() {
+        let body = json!({
+            "total_song_num": 4,
+            "songlist": [
+                {"mid": "004", "name": "x", "singer": [{"mid": "s1"}]},
+                {"mid": ""},
+                {"name": "missing mid"},
+                {"mid": 7},
+                {"mid": "003"},
+            ]
+        });
+        assert_eq!(ids(body), ["004", "003"]);
+    }
+
+    #[test]
+    fn liked_page_tolerates_missing_or_misshapen_songlist() {
+        assert!(ids(json!({})).is_empty());
+        assert!(ids(json!({"songlist": null})).is_empty());
+        assert!(ids(json!({"songlist": {"mid": "x"}})).is_empty());
+        assert_eq!(
+            LikedIdsPage::json_default().unwrap().ids,
+            Vec::<String>::new()
+        );
+    }
 }

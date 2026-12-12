@@ -23,13 +23,15 @@ use state::State;
 pub struct Ncm {
     state: Arc<State>,
     login: Option<tokio::task::JoinHandle<()>>,
+    trim: crate::TrimDebouncer,
 }
 
 impl Ncm {
-    pub fn new(state_dir: Option<&str>) -> Self {
+    pub fn new(state_dir: Option<&str>, trim: crate::TrimDebouncer) -> Self {
         Self {
             state: Arc::new(State::new(state_dir)),
             login: None,
+            trim,
         }
     }
 
@@ -77,10 +79,12 @@ impl Ncm {
                 let end = tokio::time::Instant::now() + deadline::COMMAND_TIMEOUT;
                 let session = state.live_session();
                 let (id, logout) = (req.id, req.cmd == "logout");
+                let trim = self.trim.clone();
                 tokio::spawn(async move {
                     let response =
                         execute(state.clone(), out.clone(), req, session.clone(), end).await;
                     state.publish_response((!logout).then_some(&session), &out, id, response);
+                    trim.schedule();
                 });
             }
         }

@@ -67,10 +67,11 @@ pub struct Qq {
     client: Client,
     auth: AuthGen,
     login: Option<tokio::task::JoinHandle<()>>,
+    trim: crate::TrimDebouncer,
 }
 
 impl Qq {
-    pub fn new(state_dir: Option<&str>, _debug: bool) -> Self {
+    pub fn new(state_dir: Option<&str>, _debug: bool, trim: crate::TrimDebouncer) -> Self {
         let device = state_dir.map(|dir| Path::new(dir).join(DEVICE_FILE));
         let client = build_client(device.as_deref());
         if let Some(path) = device {
@@ -80,6 +81,7 @@ impl Qq {
             client,
             auth: AuthGen::default(),
             login: None,
+            trim,
         }
     }
 
@@ -118,10 +120,11 @@ impl Qq {
                 tokio::spawn(auth::server_logout(self.client.clone(), old));
             }
             _ => {
-                let (client, out) = (self.client.clone(), out.clone());
+                let (client, out, trim) = (self.client.clone(), out.clone(), self.trim.clone());
                 tokio::spawn(async move {
                     let response = run_command(&client, &out, &req).await;
                     let _ = out.send(response);
+                    trim.schedule();
                 });
             }
         }
@@ -140,10 +143,16 @@ impl Qq {
         };
         self.client.set_credential(credential.unwrap_or_default());
         let _ = out.send(log_json(LogLevel::Info, "credential", "injected"));
-        let (client, out, auth) = (self.client.clone(), out.clone(), self.auth.clone());
+        let (client, out, auth, trim) = (
+            self.client.clone(),
+            out.clone(),
+            self.auth.clone(),
+            self.trim.clone(),
+        );
         tokio::spawn(async move {
             let refreshed = auth::refresh_if_expired(&client, &out, &auth, generation).await;
             let _ = out.send(wire::ok(req.id, json!({ "refreshed": refreshed })));
+            trim.schedule();
         });
     }
 }

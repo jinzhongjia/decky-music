@@ -7,6 +7,7 @@
 //! 由 bridge 重新拉起。
 
 use std::future::Future;
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::thread::JoinHandle;
 
@@ -22,7 +23,31 @@ const PLAYER_NICENESS: i32 = 5;
 /// provider 的 nice 值:只做网络查询,游戏或播放争 CPU 时它最该让路。
 const PROVIDER_NICENESS: i32 = 10;
 
+/// 性能分析构建(opt-in,默认关闭,release 永不启用):
+/// `cargo build --profile profiling -p backend --features dhat-heap`。
+/// 启用 `dhat-heap` 后,dhat 作 global allocator,在 `main` 起始创建
+/// `Profiler`;`main` 正常返回时它 drop 并写出 JSON,路径由环境变量
+/// `DECKY_MUSIC_DHAT_OUT` 给出(默认 `/tmp/backend-dhat.json`)。
+/// bridge 关闭 socket(EOF)、收到 SIGTERM 或 SIGUSR1 都会让主循环返回、
+/// `main` 随即返回从而落盘;组件线程可能仍在跑,不影响写出。
+/// 构建的 Docker 形式与完整说明见 `docs/design/performance.md` 的
+/// 「性能分析构建」一节。
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
+
 fn main() -> ExitCode {
+    // 必须在任何可观分配(运行时、线程、dhat Profiler)之前:先关 THP 合并,
+    // 否则 khugepaged 会把后来 malloc_trim 还回的堆空洞再折叠回 RSS(见性能设计)。
+    wire::disable_huge_pages();
+    // 须在 `main` 起始创建并活到函数返回:drop 时才写出 dhat JSON。
+    #[cfg(feature = "dhat-heap")]
+    let _profiler = dhat::Profiler::builder()
+        .file_name(
+            std::env::var("DECKY_MUSIC_DHAT_OUT")
+                .unwrap_or_else(|_| "/tmp/backend-dhat.json".to_owned()),
+        )
+        .build();
     wire::lower_priority(MAIN_NICENESS);
     let Some(socket) = arg("--socket") else {
         eprintln!("backend --socket <path> required");
@@ -42,6 +67,37 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// 收到 SIGTERM 或 SIGUSR1 时完成,令主循环正常返回(仅 dhat 构建注册信号处理,
+/// 使编排方可发信号触发 profiler 落盘);普通构建返回永不完成的 future,主循环行为不变。
+#[cfg(feature = "dhat-heap")]
+fn shutdown_future() -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate()).ok();
+    let mut usr1 = signal(SignalKind::user_defined1()).ok();
+    Box::pin(async move {
+        match (&mut term, &mut usr1) {
+            (Some(term), Some(usr1)) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = usr1.recv() => {}
+                }
+            }
+            (Some(term), None) => {
+                term.recv().await;
+            }
+            (None, Some(usr1)) => {
+                usr1.recv().await;
+            }
+            (None, None) => std::future::pending::<()>().await,
+        }
+    })
+}
+
+#[cfg(not(feature = "dhat-heap"))]
+fn shutdown_future() -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(std::future::pending())
 }
 
 async fn run(socket: String) -> Result<(), Box<dyn std::error::Error>> {
@@ -67,11 +123,16 @@ async fn run(socket: String) -> Result<(), Box<dyn std::error::Error>> {
         provider::serve(provider_rx, out_tx.clone()),
     )?;
 
+    // 仅 dhat 构建会因 SIGTERM / SIGUSR1 完成:break 出循环、`main` 正常返回,
+    // profiler 随之 drop 落盘;普通构建永不完成,与原有 EOF 返回路径一致。
+    let mut shutdown = shutdown_future();
+
     loop {
         tokio::select! {
             biased;
             _ = &mut player_done => return Err("player component exited".into()),
             _ = &mut provider_done => return Err("provider component exited".into()),
+            _ = &mut shutdown => break,
             next = wire::read_frame(&mut reader, &mut frame) => {
                 let Some(line) = next? else { break };
                 if !handle_frame(&line, &player_tx, &provider_tx, &out_tx) {

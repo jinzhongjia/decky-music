@@ -1,3 +1,5 @@
+use rodio::Source;
+
 use super::*;
 
 #[test]
@@ -176,4 +178,59 @@ fn failed_seek_reports_unmoved_position_not_target() {
         // rodio 失败时也把 get_pos 设成目标值;回报它会让 UI 停在一个音频根本没到的位置
         assert!(pos < 12.0, "failed seek reported {pos}s (paused={paused})");
     }
+}
+
+#[test]
+fn wake_timeout_none_without_sink() {
+    assert_eq!(wake_timeout(&AudioState::new()), None);
+}
+
+#[test]
+fn wake_timeout_anchors_while_playing_then_idle_pause_expires() {
+    let (sink, _output) = rodio::Player::new();
+    let mut state = AudioState::new();
+    state.sink = Some(sink);
+    let timeout = wake_timeout(&state).expect("playing sink schedules an anchor wake");
+    assert!(timeout > Duration::ZERO && timeout <= POS_ANCHOR_INTERVAL);
+
+    // Paused sink: no anchor wake; once the idle deadline passes it is immediate.
+    state.sink.as_ref().unwrap().pause();
+    assert_eq!(wake_timeout(&state), None);
+    state.paused_since = Some(std::time::Instant::now() - IDLE_PAUSE_TIMEOUT);
+    assert_eq!(wake_timeout(&state), Some(Duration::ZERO));
+}
+
+#[test]
+fn anchor_emits_only_when_position_moved() {
+    let (tx, mut received) = tmpsc::unbounded_channel();
+    let events = AudioEvents::new(
+        tx,
+        Arc::new(parking_lot::Mutex::new(crate::loading::LoadState::default())),
+    );
+    let (sink, mut output) = rodio::Player::new();
+    sink.append(rodio::source::SineWave::new(440.0));
+    let done = Arc::new(AtomicBool::new(false));
+    let pulling = Arc::clone(&done);
+    let mixer = std::thread::spawn(move || {
+        while !pulling.load(Ordering::Relaxed) {
+            output.next();
+        }
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    done.store(true, Ordering::Relaxed);
+    mixer.join().unwrap();
+
+    let mut state = AudioState::new();
+    state.sink = Some(sink);
+    emit_anchor(&mut state, &events);
+    match received.try_recv().unwrap().1 {
+        AudioEv::Playing { pos } => assert!(pos > 0.0, "anchor pos {pos} should have advanced"),
+        _ => panic!("moved position must emit a playing anchor"),
+    }
+    // No samples consumed since (stalled): a second wake must not emit a fake anchor.
+    emit_anchor(&mut state, &events);
+    assert!(matches!(
+        received.try_recv(),
+        Err(tmpsc::error::TryRecvError::Empty)
+    ));
 }

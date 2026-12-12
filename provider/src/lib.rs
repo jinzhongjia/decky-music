@@ -4,6 +4,10 @@
 //! 这里按它路由到对应后端;切换音源只是换路由,不再换进程。
 //! 两个后端各自持有凭证与登录任务,事件带音源标签上报,bridge 只收当前音源的事件。
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use tokio::sync::mpsc;
 use wire::{log_json, ErrorCode, LogLevel};
 
@@ -19,13 +23,49 @@ pub type Out = mpsc::UnboundedSender<String>;
 pub async fn serve(mut rx: mpsc::UnboundedReceiver<wire::Request>, out: Out) {
     let state_dir = std::env::var("DECKY_MUSIC_STATE_DIR").ok();
     let debug = std::env::var("DECKY_MUSIC_DEBUG").is_ok(); // release 下不发 debug 日志
-    let mut ncm = ncm::Ncm::new(state_dir.as_deref());
-    let mut qq = qq::Qq::new(state_dir.as_deref(), debug);
+    let trim = TrimDebouncer::default();
+    let mut ncm = ncm::Ncm::new(state_dir.as_deref(), trim.clone());
+    let mut qq = qq::Qq::new(state_dir.as_deref(), debug, trim.clone());
     while let Some(req) = rx.recv().await {
+        trim.note_arrived();
         if debug {
             let _ = out.send(log_json(LogLevel::Debug, "cmd", "request received"));
         }
         route(&mut ncm, &mut qq, &out, req);
+    }
+}
+
+/// 空闲页归还的去抖:命令到达时作废在途定时器,命令完成后 schedule 安排约 2s 后
+/// `malloc_trim`;期间再来命令就再顺延。到点时再核代次,至多一个待触发定时器。
+#[derive(Clone, Default)]
+pub(crate) struct TrimDebouncer {
+    generation: Arc<AtomicU64>,
+    pending: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+const TRIM_DELAY: Duration = Duration::from_secs(2);
+
+impl TrimDebouncer {
+    fn note_arrived(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(task) = self.pending.lock().unwrap().take() {
+            task.abort();
+        }
+    }
+
+    fn schedule(&self) {
+        let generation = self.generation.load(Ordering::SeqCst);
+        let debouncer = self.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(TRIM_DELAY).await;
+            if debouncer.generation.load(Ordering::SeqCst) == generation {
+                wire::release_free_memory();
+            }
+        });
+        let mut slot = self.pending.lock().unwrap();
+        if let Some(old) = slot.replace(task) {
+            old.abort();
+        }
     }
 }
 

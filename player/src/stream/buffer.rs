@@ -5,11 +5,19 @@ use parking_lot::{Condvar, Mutex};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-pub(super) const BUFFER_CAPACITY: usize = 4 * 1024 * 1024;
-pub(super) const BUFFER_LOW_WATER: usize = 1024 * 1024;
-pub(super) const BUFFER_HIGH_WATER: usize = 3 * 1024 * 1024;
+// 逻辑上限 2 MiB:高水位节流在 1536 KiB、回落到 512 KiB 才恢复供数(约 10s 无损 FLAC)。
+// 实际分配按需增长(见 BufferState::new),不预留满额。代价是弱网下预取余量变小。
+pub(super) const BUFFER_CAPACITY: usize = 2 * 1024 * 1024;
+pub(super) const BUFFER_LOW_WATER: usize = 512 * 1024;
+pub(super) const BUFFER_HIGH_WATER: usize = 1536 * 1024;
 pub(super) const BUFFER_REWIND: usize = 256 * 1024;
 pub(super) const BUFFER_CHUNK: usize = 64 * 1024;
+
+const _: () = assert!(
+    BUFFER_REWIND < BUFFER_LOW_WATER
+        && BUFFER_LOW_WATER <= BUFFER_HIGH_WATER
+        && BUFFER_HIGH_WATER <= BUFFER_CAPACITY
+);
 
 pub(super) struct SharedBuffer {
     pub state: Mutex<BufferState>,
@@ -32,7 +40,7 @@ impl SharedBuffer {
         let mut state = self.state.lock();
         state.stop = true;
         state.cancelled |= cancelled;
-        // Probes may outlive the reader; they retain the failure, never the 4 MiB allocation.
+        // Probes may outlive the reader; they retain the failure, never the stream buffer.
         state.buffer = VecDeque::new();
         state.buffer_start = state.read_pos;
         state.write_pos = state.read_pos;
@@ -80,12 +88,15 @@ pub(super) struct BufferState {
     pub stop: bool,
     pub cancelled: bool,
     pub generation: u64,
+    /// 本曲首次进入节流时做过一次空闲页归还;同曲 seek/续传不重复(新曲新建 BufferState 才清零)。
+    pub throttle_trim_done: bool,
 }
 
 impl BufferState {
     pub fn new(range_supported: bool, content_length: Option<u64>) -> Self {
         Self {
-            buffer: VecDeque::with_capacity(BUFFER_CAPACITY),
+            // 不预留满额:从空起步随写入增长,短播完即走的流不吃 2 MiB 预留。
+            buffer: VecDeque::new(),
             buffer_start: 0,
             read_pos: 0,
             write_pos: 0,
@@ -96,7 +107,15 @@ impl BufferState {
             stop: false,
             cancelled: false,
             generation: 0,
+            throttle_trim_done: false,
         }
+    }
+
+    /// 首次节流时返回 true 仅一次;之后恒 false。`reset`(同曲 seek/续传)不清此标记。
+    pub fn take_throttle_trim(&mut self) -> bool {
+        let first = !self.throttle_trim_done;
+        self.throttle_trim_done = true;
+        first
     }
 
     pub fn readable(&self) -> usize {

@@ -26,6 +26,11 @@ pub(crate) async fn open_http_stream(url: String) -> Result<HttpRangeReader, Ope
     let client = Client::builder()
         .connect_timeout(HEADER_TIMEOUT)
         .pool_max_idle_per_host(0)
+        // 只走 HTTP/1:合并后与 provider 共用同一 reqwest 实例,feature 并集带上了 http2;
+        // h2 默认流窗口会在本组件节流(高水位 1536KiB)之上再多囤一层接收缓冲,徒增堆占用。
+        // 拉流是单条长连接、不需要多路复用,强制 h1 恢复合并前独立 player 的行为。
+        // (稳态播放的堆增长另有 THP 合并成因,见 docs/design/performance.md。)
+        .http1_only()
         .build()
         .map_err(|_| OpenError::Network)?;
     // timeout wraps send(), not the response body: long songs have no total deadline.
@@ -132,17 +137,29 @@ async fn ready(shared: &SharedBuffer) -> Option<u64> {
 async fn room(shared: &SharedBuffer, generation: u64, throttled: &mut bool) -> bool {
     loop {
         let changed = shared.changed.notified();
-        {
+        // 本曲首次节流:生产者即将停供、解码侧还有 ≥高水位余量,这时归还空闲页最稳妥
+        // (producer 任务上做,不进音频回调;每曲至多一次,见 take_throttle_trim)。
+        let trim_now = {
             let mut state = shared.state.lock();
             if state.stop || state.generation != generation {
                 return false;
             }
             state.trim_rewind();
+            let was_throttled = *throttled;
             *throttled |= state.buffer.len() >= BUFFER_HIGH_WATER;
+            let trim_now = !was_throttled && *throttled && state.take_throttle_trim();
             if !*throttled || state.buffer.len() <= BUFFER_LOW_WATER {
                 *throttled = false;
+                drop(state);
+                if trim_now {
+                    wire::release_free_memory();
+                }
                 return true;
             }
+            trim_now
+        };
+        if trim_now {
+            wire::release_free_memory();
         }
         changed.await;
     }
