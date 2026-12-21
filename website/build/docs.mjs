@@ -7,15 +7,14 @@ import { Marked, Renderer } from "marked";
 
 const REPO_URL = "https://github.com/jinzhongjia/decky-music";
 
-// group 决定侧栏分组;README 片段拼成「快速开始」作为 /docs/ 首页正文
+// group 决定侧栏分组;本地开发与贡献文档作为 /docs/ 首页正文
 export const DOCS = [
   {
     slug: "",
-    src: "README.md",
+    src: "docs/design/development.md",
     group: "start",
     zh: "快速开始",
     en: "Getting started",
-    sections: ["本地开发", "目录", "贡献"],
   },
   {
     slug: "contributing",
@@ -186,8 +185,7 @@ export const docHref = (d) => (d.slug ? `/docs/${d.slug}` : "/docs/");
 
 export function buildDocs(root, outDir, template) {
   for (const doc of DOCS) {
-    let md = readFileSync(join(root, doc.src), "utf8");
-    if (doc.sections) md = pickSections(md, doc.sections);
+    const md = readFileSync(join(root, doc.src), "utf8");
     const { html, toc } = render(md, doc.src);
     const page = fill(template, {
       title: `${doc.zh} · Decky Music`,
@@ -205,12 +203,6 @@ export function buildDocs(root, outDir, template) {
 }
 
 const fill = (tpl, vars) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? "");
-
-// 只截取 README 中指定的二级标题小节,保持其原有顺序
-function pickSections(md, names) {
-  const parts = md.split(/^(?=## )/m);
-  return parts.filter((p) => names.some((n) => p.startsWith(`## ${n}`))).join("\n");
-}
 
 function sidebar(current) {
   return GROUPS.map(([g, zh, en]) => {
@@ -283,7 +275,7 @@ function rewrite(href, srcPath, kind = "blob") {
   if (!href || /^([a-z]+:|#|\/\/)/i.test(href)) return href;
   const [path, hash = ""] = href.split("#");
   const repoPath = posix.normalize(posix.join(posix.dirname(srcPath), path));
-  const doc = DOCS.find((d) => d.src === repoPath && !d.sections);
+  const doc = DOCS.find((d) => d.src === repoPath);
   if (doc) return docHref(doc) + (hash ? `#${hash}` : "");
   return `${REPO_URL}/${kind}/main/${repoPath}${hash ? `#${hash}` : ""}`;
 }

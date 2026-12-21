@@ -15,7 +15,7 @@
 - [总体架构](design/architecture.md) · [通信协议](design/protocol.md) · [技术选型与分发](design/tech-stack.md) · [性能设计](design/performance.md)
 - [播放队列语义](design/queue.md) · [Provider API 能力对照](design/provider-apis.md)
 - [UI 规则](design/ui-rules.md) · [QQ 音乐页面](design/ui-qq.md) · [网易云页面](design/ui-ncm.md) · [左侧菜单注入](design/steam-menu-inject.md)
-- [Decky 插件开发指南（英文）](design/plugin-dev-guide.md)
+- [本地开发与贡献](design/development.md) · [Decky 插件开发指南（英文）](design/plugin-dev-guide.md)
 
 ## plan
 

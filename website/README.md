@@ -3,7 +3,7 @@
 Steam 商店页风格的项目网站，部署在 Cloudflare Workers（静态资源 + 一个很小的 Worker）。
 
 - 首页 `/`：介绍、媒体轮播、安装入口（标准 / CN 镜像 / full）、实机截图、性能、架构、系统需求、更新日志
-- 文档 `/docs/*`：构建时直接渲染仓库里的 Markdown（`README.md` 的开发章节、`AGENTS.md`、`docs/*.md`、UI 规格）
+- 文档 `/docs/*`：构建时直接渲染仓库里的 Markdown（`AGENTS.md`、`docs/**/*.md`，含本地开发与贡献文档）
 - `/api/releases`：Worker 代理 GitHub Releases，裁剪字段后在边缘缓存 10 分钟；失败时页面保留构建期内置的版本信息
 
 ## 目录
